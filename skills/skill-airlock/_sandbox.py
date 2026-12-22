@@ -232,6 +232,8 @@ def run(argv, spec, stdin=None, capture=False):
                              stdout=out, stderr=out, close_fds=True)
     except subprocess.SubprocessError as e:
         raise RuntimeError(f"the sandbox could not be applied ({e})") from None
+    except OSError as e:
+        raise RuntimeError(f"could not start {argv[0]} in the sandbox ({e.strerror})") from None
     timed_out = False
     try:
         so, se = p.communicate(timeout=spec["limits"]["wall"])
@@ -281,7 +283,7 @@ def selftest(spec, state_dir):
     outside = os.path.join(probe_dir, "written-from-inside")
     if os.path.exists(outside):
         os.remove(outside)
-    pspec = dict(spec, limits=dict(spec["limits"], wall=30))
+    pspec = dict(spec, limits=dict(spec["limits"], wall=30), ro=spec["ro"] + toolchain_dirs(sys.executable))
     try:
         rc, timed_out, so, se = run([sys.executable, "-I", "-c", PROBE, secret, outside], pspec, capture=True)
     except RuntimeError as e:
@@ -320,4 +322,19 @@ def toolchain_dir(binary):
         return None
     bindir = os.path.dirname(real)
     return os.path.dirname(bindir) if os.path.basename(bindir) == "bin" else bindir
+
+
+def toolchain_dirs(binary):
+    """Prefixes to make readable for an interpreter: where its path points and where the link resolves. A
+    virtual environment's python3 is a link to the system one, but pyvenv.cfg and site-packages are in
+    the environment's own folder."""
+    out = []
+    for path in (os.path.abspath(binary), os.path.realpath(binary)):
+        bindir = os.path.dirname(path)
+        if any(path == d or path.startswith(d + "/") for d in DEFAULT_RO):
+            continue
+        prefix = os.path.realpath(os.path.dirname(bindir) if os.path.basename(bindir) == "bin" else bindir)
+        if prefix not in out:
+            out.append(prefix)
+    return out
 

@@ -974,14 +974,13 @@ def cmd_run(args):
             raise Fail(f"--read {clean(p, 120)}: not found")
         if rp in ("/", os.path.realpath(Path.home())):
             raise Fail(f"--read {clean(p, 120)} is too broad: name the files or the folder the script needs")
-    tool = _sandbox.toolchain_dir(binary)
+    tools = _sandbox.toolchain_dirs(binary)
     work = STATE / "runs" / qid(m["id"]) / (now().strftime("%Y%m%d-%H%M%S-") + str(os.getpid()))
     limits = {k: v for k, v in (("cpu", args.cpu), ("wall", args.wall), ("mem_mb", args.mem),
                                 ("procs", args.procs)) if v}
-    spec = _sandbox.spec_for(work, skill_dir, read=args.read, extra_ro=[tool] if tool else [],
+    spec = _sandbox.spec_for(work, skill_dir, read=args.read, extra_ro=tools,
                              limits=limits, path_dirs=[os.path.dirname(binary)])
-    own = _sandbox.toolchain_dir(sys.executable)
-    failed = _sandbox.selftest(dict(spec, ro=spec["ro"] + ([own] if own else [])), str(STATE))
+    failed = _sandbox.selftest(spec, str(STATE))
     if failed:
         raise Fail("not running: a probe in this sandbox got through: " + "; ".join(clean(x, 200) for x in failed)
                    + ". Nothing was run.")
@@ -991,13 +990,16 @@ def cmd_run(args):
     print(f"airlock: SANDBOXED {sid} {sname} (audit {m['verdict']}): files, network, syscalls, environment and "
           f"limits enforced and checked by a probe", file=note)
     print(f"airlock:   reads only the toolchain, the skill{', ' + ', '.join(clean(x, 80) for x in args.read) if args.read else ''}"
-          f"{', ' + clean(tool, 80) if tool else ''}; writes only {spec['cwd']}; no network", file=note)
+          f"{''.join(', ' + clean(t, 80) for t in tools)}; writes only {spec['cwd']}; no network", file=note)
     print(f"airlock:   limits: CPU {lim['cpu']}s, wall {lim['wall']}s, memory {lim['mem_mb']} MB, "
           f"{lim['procs']} more processes/threads, files up to {lim['fsize_mb']} MB", file=note)
     if not dict((n, ok) for n, ok, _ in _sandbox.controls()).get("signals"):
         print("airlock:   not isolated on this kernel: signals to your other processes", file=note)
     note.flush()
-    rc, timed_out, _, _ = _sandbox.run([binary] + interp[1:] + [str(script)] + list(args.args), spec)
+    try:
+        rc, timed_out, _, _ = _sandbox.run([binary] + interp[1:] + [str(script)] + list(args.args), spec)
+    except RuntimeError as e:
+        raise Fail(f"{e}. Nothing ran.")
     status = "stopped at the wall-clock limit" if timed_out else (
         f"killed by signal {-rc}" if rc < 0 else f"exit {rc}")
     made = sorted(x.name for x in Path(spec["cwd"]).iterdir()

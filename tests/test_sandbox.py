@@ -86,6 +86,17 @@ class Pure(unittest.TestCase):
         self.assertIsNone(f("a.bin", "\x7fELF"))
         self.assertIsNone(f("a", "#!"))
 
+    def test_toolchain_dirs_follow_the_link_and_keep_the_venv(self):
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            (tmp / "venv" / "bin").mkdir(parents=True)
+            os.symlink("/usr/bin/env", tmp / "venv" / "bin" / "python3")
+            self.assertEqual(_sandbox.toolchain_dirs(str(tmp / "venv" / "bin" / "python3")),
+                             [str((tmp / "venv").resolve())])
+            self.assertEqual(_sandbox.toolchain_dirs("/usr/bin/env"), [])
+        finally:
+            shutil.rmtree(tmp)
+
     def test_toolchain_dir(self):
         self.assertIsNone(_sandbox.toolchain_dir("/usr/bin/env"))
         tmp = Path(tempfile.mkdtemp())
@@ -118,7 +129,7 @@ class Cli(unittest.TestCase):
         (d / "sleep.py").write_text("import time\ntime.sleep(60)\n")
         (d / "alloc.py").write_text("b = bytearray(512 << 20)\nprint('allocated')\n")
         (d / "fork.py").write_text("import os, time\nn = 0\nfor _ in range(200):\n    try:\n        pid = os.fork()\n"
-                                   "    except OSError:\n        break\n    if pid == 0:\n        time.sleep(30)\n"
+                                   "    except OSError:\n        break\n    if pid == 0:\n        time.sleep(200)\n"
                                    "        os._exit(0)\n    n += 1\nprint('forked', n)\n")
         (d / "data.bin").write_bytes(b"\x00\x01")
         self.state.mkdir(parents=True)
@@ -168,6 +179,20 @@ class Cli(unittest.TestCase):
         self.assertEqual(log[-1]["exit"], 7)
 
     @NEED
+    def test_a_virtual_environment_brings_its_packages(self):
+        venv = self.tmp / "venv"
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+        site = next(venv.glob("lib/python3*/site-packages"))
+        (site / "fakepkg").mkdir()
+        (site / "fakepkg" / "__init__.py").write_text("X = 'from the venv'\n")
+        (self.cat / "probe" / "scripts" / "v.py").write_text("import fakepkg\nprint(fakepkg.X)\n")
+        self.ok("sync")
+        self.ok("inspect", "fx/probe")
+        r = self.cli("run", "--with", str(venv / "bin" / "python3"), "fx/probe", "scripts/v.py")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("from the venv", r.stdout)
+
+    @NEED
     def test_without_read_the_input_is_not_readable(self):
         r = self.cli("run", "fx/probe", "scripts/probe.py", str(self.input), str(self.tmp / "o"), str(self.key))
         self.assertIn("blocked input", r.stdout)
@@ -187,6 +212,9 @@ class Cli(unittest.TestCase):
         forked = int(r.stdout.split()[-1])
         self.assertLess(forked, 25, r.stdout)     # stopped near the limit, not at 200
         self.assertEqual(r.returncode, 0)        # and the run ended: the sleeping children were killed with it
+        left = subprocess.run(["pgrep", "-f", str(self.state / "quarantine" / "fx--probe" / "skill" / "scripts" / "fork.py")],
+                              capture_output=True, text=True).stdout.split()
+        self.assertEqual(left, [], "sandboxed children outlived the run")
 
     @NEED
     def test_refusals_before_anything_runs(self):

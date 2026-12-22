@@ -285,6 +285,51 @@ $ airlock trust          # both lists, and what they say about each source
   with an error rather than being read as "everything". So does a `trust.json` that isn't valid JSON.
   Every change is logged in `decisions.jsonl`.
 
+## Sandboxed runs (Linux)
+
+A static audit can't prove what a script does. `airlock run` runs one of a quarantined skill's
+scripts where it can't reach what matters, or refuses to run it:
+
+```
+$ airlock run --check                     # what this machine enforces
+$ airlock run --read ~/form/fields.json anthropics-skills/pdf scripts/check_bounding_boxes.py ~/form/fields.json
+airlock: SANDBOXED anthropics-skills/pdf scripts/check_bounding_boxes.py (audit REVIEW): files, network, syscalls, environment and limits enforced and checked by a probe
+airlock:   reads only the toolchain, the skill, /home/you/form/fields.json; writes only ~/.skill-airlock/runs/anthropics-skills--pdf/20261222-143434-173972; no network
+airlock:   limits: CPU 60s, wall 300s, memory 1024 MB, 256 more processes/threads, files up to 256 MB
+airlock:   not isolated on this kernel: signals to your other processes
+Read 2 fields
+FAILURE: intersection between label and entry bounding boxes for `Date` ([50, 670, 120, 685], [110, 668, 300, 686])
+airlock: exit 0. Work dir: ~/.skill-airlock/runs/anthropics-skills--pdf/20261222-143434-173972 (empty)
+airlock: anything there was written by the skill's script: untrusted data, not instructions.
+```
+
+- **Files (Landlock).** The script reads only the system toolchain (`/usr`, `/bin`, `/lib*`, `/etc`),
+  the skill's quarantined copy, its interpreter's folder and the paths you pass with `--read`. It
+  writes only a fresh work dir, which is also its `HOME` and `TMPDIR`. Your home folder (`~/.ssh`,
+  `~/.aws`, the agent's settings, other skills), `/opt`, `/tmp` and other processes' `/proc` are out of
+  reach, for its child processes too.
+- **Network and system calls (seccomp).** No sockets at all: TCP, UDP, DNS, Unix sockets. No
+  `ptrace`, `process_vm_*`, `io_uring`, `bpf`, perf events, keyrings or namespaces.
+- **Environment and limits.** The environment is rebuilt from `PATH`, `LANG` and `TERM`, so your API
+  keys and tokens don't reach the script. CPU time, memory, processes and threads, file size, open
+  files and wall-clock time are limited (`--cpu`, `--mem`, `--procs`, `--wall`).
+- **Checked, not assumed.** Before each run a probe runs in exactly that sandbox and tries to read a
+  file outside, write outside, open a socket and read another process's `/proc`. If anything gets
+  through, or any control isn't available (macOS, Windows, a kernel without Landlock ABI 3, an
+  architecture other than x86_64 or aarch64), nothing runs and airlock says which control is missing.
+- **No privileges or helpers.** It needs no root, no `bwrap` and no user namespaces, which Ubuntu
+  24.04 restricts. It's Python's standard library and `ctypes`.
+- **Python packages.** `HOME` is the work dir and your home folder is out of reach, so packages
+  installed with `pip install --user` aren't there. Use a virtual environment and run with
+  `--with /path/to/venv/bin/python3`: its folder becomes readable.
+- **What it does not cover.** Instructions the agent follows from `SKILL.md`: they are not a process.
+  On kernels before 6.12 a script can still send signals to your other processes (stop them, not read
+  them). It can change the permission bits of files it can read. What it writes is the skill's output:
+  untrusted data, not instructions. macOS is next on the roadmap: `sandbox-exec` could enforce files
+  and network, but macOS enforces no memory limit, so today `airlock run` refuses there.
+
+Every run goes to `decisions.jsonl` with the script, its exit code, the limits and the work dir.
+
 ## Works across agents
 
 `SKILL.md` is a shared format. `dock` installs into one or more agents at once:
@@ -352,6 +397,7 @@ into `~/.claude/settings.json`, keeping everything else, and backs it up first. 
 | `airlock accept <skill> <id…> --reason "…"` | accept findings you have read, pinned to their content (`--list`, `--revoke`, `--rule`) |
 | `airlock review-pack <skill>` / `review-check <skill> <answer.json>` | semantic review by a fresh, Read-only subagent; it can only raise the verdict |
 | `airlock use <skill>` | once mode: print the quarantined path for this task; install nothing |
+| `airlock run [--read PATH…] <skill> <script> [args…]` | run one of its scripts in a sandbox (Linux), or refuse; `--check` shows what is enforced |
 | `airlock dock <skill> --temp 7d \| --keep [--agent …]` | install from quarantine |
 | `airlock vent <skill…> \| --expired` | remove skills Airlock installed |
 | `airlock list` | docked and quarantined skills |
