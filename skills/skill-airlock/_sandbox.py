@@ -239,6 +239,8 @@ def _preexec(spec):
         for r, v in ((resource.RLIMIT_CPU, lim["cpu"]), (resource.RLIMIT_DATA, lim["mem_mb"] << 20),
                      (resource.RLIMIT_FSIZE, lim["fsize_mb"] << 20), (resource.RLIMIT_NOFILE, lim["nofile"]),
                      (resource.RLIMIT_CORE, 0), (resource.RLIMIT_NPROC, nproc)):
+            hard = resource.getrlimit(r)[1]
+            v = v if hard == resource.RLIM_INFINITY else min(v, hard)   # never above what the user already has
             resource.setrlimit(r, (v, v))
         if _libc().prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
             raise OSError(ctypes.get_errno(), "no_new_privs")
@@ -325,8 +327,10 @@ def run(argv, spec, stdin=None, capture=False):
         except OSError:
             pass
     if timed_out:
-        so, se = p.communicate()
+        p.wait()                 # killed above; reap the rest before reading, as an orphan may hold the pipes
     _reap(skip=before)
+    if timed_out:
+        so, se = p.communicate()
     return p.returncode, timed_out, so, se
 
 
