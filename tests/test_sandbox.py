@@ -220,6 +220,9 @@ class Cli(unittest.TestCase):
         env = next(x for x in r.stdout.splitlines() if x.startswith("ENV "))
         self.assertNotIn("SECRET_TOKEN", env)
         self.assertNotIn("REAL_KEY", env)
+        names = set(env[4:].split(",")) - {"__CF_USER_TEXT_ENCODING", "__PYVENV_LAUNCHER__"}
+        self.assertEqual(names, {"PATH", "LANG", "LC_ALL", "TERM", "HOME", "TMPDIR", "XDG_CACHE_HOME",
+                                 "XDG_CONFIG_HOME", "PYTHONDONTWRITEBYTECODE", "npm_config_cache"})
         (work,) = self.runs()
         self.assertEqual((work / "result.txt").read_text(), "done\n")
         self.assertIn("SANDBOXED fx/probe", r.stderr)

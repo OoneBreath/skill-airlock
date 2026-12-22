@@ -493,9 +493,15 @@ if mac:
 else:
     must_fail("files: /proc of another process", lambda: open("/proc/1/environ", "rb").read(1))
 open("ok", "w").write("ok")
-if set(os.environ) - {"PATH", "LANG", "LC_ALL", "TERM", "HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
-                      "PYTHONDONTWRITEBYTECODE", "npm_config_cache"}:
-    bad.append("environment: extra variables")
+if "AIRLOCK_PROBE_CANARY" in os.environ:
+    bad.append("environment: a variable from airlock's own environment got through")
+allowed = {"PATH", "LANG", "LC_ALL", "TERM", "HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
+           "PYTHONDONTWRITEBYTECODE", "npm_config_cache"}
+# set by macOS itself inside the new process (CoreFoundation, the framework Python launcher), never passed in
+added = {"__CF_USER_TEXT_ENCODING", "__PYVENV_LAUNCHER__"} if mac else set()
+extra = sorted(set(os.environ) - allowed - added)
+if extra:
+    bad.append("environment: extra variables (" + ", ".join(extra)[:120] + ")")
 print("\n".join(bad))
 """
 
@@ -520,12 +526,14 @@ def selftest(spec, state_dir):
     usock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     usock.bind(upath)
     usock.listen(1)
+    os.environ["AIRLOCK_PROBE_CANARY"] = "must not reach the sandbox"   # run() must not pass it on
     try:
         rc, timed_out, so, se = run([sys.executable, "-I", "-c", PROBE, secret, outside, str(tcp.getsockname()[1]),
                                      upath, "1" if sys.platform == "darwin" else "0"], pspec, capture=True)
     except RuntimeError as e:
         return [str(e)]
     finally:
+        os.environ.pop("AIRLOCK_PROBE_CANARY", None)
         tcp.close()
         usock.close()
         shutil.rmtree(udir, ignore_errors=True)
