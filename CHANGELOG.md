@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.0: run a skill's scripts where they can't reach you, and remember what worked
+
+Released 22 December 2026. What changed:
 
 - **`airlock run`: a skill's script in a sandbox, or a refusal (Linux).** `airlock run [--read PATH…]
   <skill> <script> [args…]` runs one script of a quarantined skill with Landlock (it reads only the

@@ -5,7 +5,7 @@
 Give your agent a task. It finds suitable skills in a local index, copies them into quarantine and
 shows you what a static audit found, asks you, uses them, and lets them go when the job is done.
 
-[![Version](https://img.shields.io/badge/version-0.4.0%20alpha-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.5.0%20alpha-orange)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Runtime deps](https://img.shields.io/badge/runtime%20deps-zero-success)](#install)
 [![Telemetry](https://img.shields.io/badge/telemetry-none-success)](#privacy)
