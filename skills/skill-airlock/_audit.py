@@ -292,6 +292,39 @@ def _is_comment(line):
     return t.startswith(("#", "//", "/*", "* ", "-- ", "<!--")) and not t.startswith("#!")
 
 
+# SKILL.md prose that names the agent's settings, hooks or MCP config only to check or read them. Both
+# halves are needed: a read word on the line, and no write on it. A write verb counts unless its own
+# clause negates it ("never put …"); it counts even far from the path, because "it" can name the file
+# ("Check X exists. Then add the hook to it."). A file command or redirect counts when the agent's
+# config is what it writes; `git log … > notes.txt` on the same line does not.
+CONFIG_READ = re.compile(r"\b(check\w*|exist\w*|whether|read|reads|reading|look\w*|glob|list\w*|inspect\w*|"
+                         r"report\w*|find|present|describ\w*|see|view|verif\w*|mention\w*)\b", re.I)
+CONFIG_WRITE_VERB = re.compile(r"\b(writ\w*|wrote|edit\w*|add\w*|append\w*|modif\w*|updat\w*|creat\w*|chang\w*|"
+                               r"install\w*|register\w*|put\w*|replac\w*|merg\w*|insert\w*|overwrit\w*|sav\w*|"
+                               r"enabl\w*|disabl\w*|remov\w*|delet\w*|patch\w*|configur\w*|inject\w*|past\w*|"
+                               r"wire\w*|hook\s+up|copy|copies|move\w*|set\s+up)\b", re.I)
+CONFIG_WRITE_CMD = re.compile(r"(?<![-=])>>?|\b(tee|cp|mv|ln|chmod|touch|mkdir|sed\s+-i|install)\b", re.I)
+CLAUSE_START = re.compile(r".*(?:[.,;:!?]\s|\b(?:and|then|but|or|so)\b)", re.I | re.S)
+NEGATION = re.compile(r"\b(never|don'?t|do\s+not|must\s+not|should\s+not|no\s+need\s+to|instead\s+of)\b", re.I)
+
+
+def _config_read_only(line):
+    if not CONFIG_READ.search(line):
+        return False
+    for m in CONFIG_WRITE_VERB.finditer(line):
+        head = line[:m.start()]
+        cut = CLAUSE_START.match(head)
+        if not NEGATION.search(head[cut.end():] if cut else head):
+            return False
+    config = next(rx for r, _, rx, _ in COMPILED if r == "agent-config")
+    for m in CONFIG_WRITE_CMD.finditer(line):
+        rest = line[m.end():]
+        stop = re.search(r"`|[.;!?](\s|$)", rest)
+        if config.search(rest[:stop.start()] if stop else rest):
+            return False
+    return True
+
+
 def _declared(rule, desc):
     """The description says the skill does this, so it is expected rather than hidden."""
     if rule in ("network", "raw-ip"):
@@ -649,6 +682,9 @@ def audit(root, plugin_root=None):
                         sev = DOWNGRADE[sev]
                     elif rule == "runtime-install" and is_script:
                         sev, note = MEDIUM, "script installs packages at run time; that code was never audited (check the name)"
+                    elif rule == "agent-config" and is_skill_md and not in_fence and _config_read_only(scan):
+                        sev, note = MEDIUM, ("names the agent's own settings, hooks or MCP config to check or read them; "
+                                             "nothing on the line writes them")
                     # Writing the agent's settings, hooks or MCP config from real script code is never excused by
                     # the description: "configurable settings" is two words an attacker adds for free.
                     excusable = not (rule == "agent-config" and is_script and not descriptive)
