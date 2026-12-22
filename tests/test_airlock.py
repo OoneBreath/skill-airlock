@@ -328,6 +328,8 @@ class Cli(unittest.TestCase):
         self.state.mkdir(parents=True)
         (self.state / "sources.json").write_text(json.dumps(
             {"sources": [{"id": "fx", "type": "path", "path": str(self.catalog), "trust": "community"}]}))
+        # these tests are about the static audit: their fixture sources are trusted (test_trust.py covers the list)
+        (self.state / "trust.json").write_text(json.dumps({"trust": [{"source": s} for s in ("fx", "fx2", "pl", "local")]}))
         self.skills = self.home / ".claude" / "skills"
 
     def tearDown(self):
@@ -438,6 +440,8 @@ class Cli(unittest.TestCase):
         (self.state / "sources.json").write_text(json.dumps({"sources": [
             {"id": "fx", "type": "path", "path": str(self.catalog), "trust": "community"},
             {"id": "fx2", "type": "path", "path": str(other), "trust": "community"}]}))
+        # these tests are about the static audit: their fixture sources are trusted (test_trust.py covers the list)
+        (self.state / "trust.json").write_text(json.dumps({"trust": [{"source": s} for s in ("fx", "fx2", "pl", "local")]}))
         self.run_cli("sync")
         self.run_cli("inspect", "fx/table-formatter")
         self.run_cli("inspect", "fx2/table-formatter")

@@ -132,6 +132,7 @@ a sanitised excerpt.
 | Remote instructions | `SKILL.md` points the agent at raw text (Markdown, plain text, YAML, a gist or a paste) or tells it to follow a URL: what it will read and act on was never audited and can change (REVIEW). Any other link is noted as low |
 | Declared vs actual | scripts use the network or credentials while the description never says so |
 | Hygiene | invalid frontmatter names, symlinks out of the skill, binaries, NUL bytes in scripts or Markdown, files too large to scan, oversized `SKILL.md`, missing or vague descriptions |
+| Your lists | scripts from a source not on your trust list (REVIEW), anything on your block list (BLOCK, never overridden); see [Trust list](#trust-list-and-block-list) |
 
 Severity depends on context, so documentation doesn't drown out real problems:
 
@@ -211,7 +212,8 @@ airlock accept server-audit <id> <id> … --reason "port probe in probe_external
 
 **Limits.** This is a static filter. A clean report means "nothing known was found", not "safe".
 Pattern rules can always be evaded by code written to dodge them, so treat REVIEW as "read it
-yourself", and read the scripts of any skill from a source you don't know, whatever the verdict.
+yourself". That is why a skill with scripts from a source that isn't on your
+[trust list](#trust-list-and-block-list) is REVIEW at least, whatever the rules find.
 
 **Found a way past the audit?** Please report it privately, as described in [SECURITY.md](SECURITY.md).
 Each confirmed bypass becomes a test case and is recorded in [docs/calibration.md](docs/calibration.md).
@@ -220,7 +222,7 @@ itself can't smuggle instructions to the agent that reads it.
 
 ## Sources
 
-`~/.skill-airlock/sources.json` lists the catalogs you trust. These are the only hosts Airlock ever contacts.
+`~/.skill-airlock/sources.json` lists the catalogs Airlock mirrors. These are the only hosts it ever contacts.
 
 ```json
 {
@@ -234,7 +236,44 @@ itself can't smuggle instructions to the agent that reads it.
 
 `github` and `git` sources are shallow-cloned into `~/.skill-airlock/mirrors/`, so private and
 company repos work with your existing git credentials. `path` sources are indexed in place. Every
-`SKILL.md` in a source is indexed, including skills inside plugins.
+`SKILL.md` in a source is indexed, including skills inside plugins. The `trust` field is a label
+(shown, and used to rank `find` results); whose code you run without reading it is the trust list.
+
+## Trust list and block list
+
+A catalog can hold skills from many authors, and static rules can be evaded. So in
+`~/.skill-airlock/trust.json` you say whose code you trust, and what you never want:
+
+```
+$ airlock trust --repo vercel-labs/agent-skills --reason "vendor I already use"
+TRUSTED #3: repo vercel-labs/agent-skills
+  Matches 9 skill(s) in the index now (1 with scripts).
+$ airlock block --owner some-user --reason "typosquatted my team's skills"
+$ airlock trust          # both lists, and what they say about each source
+```
+
+- **Untrusted scripts are REVIEW.** A skill with scripts that no trust entry matches gets an
+  `untrusted-code` finding (MEDIUM), whatever the static rules find. Read the scripts, then trust
+  the source or accept that finding; an acceptance is pinned to the scripts' content, so a changed
+  script needs reading again. Skills without scripts are not affected. Trust lifts only this
+  finding: every static finding still counts.
+- **Blocked means never.** A skill a block entry matches gets `blocked-by-you` (HIGH), drops out of
+  `find`, and `use`, `dock` and `update --apply` refuse it even with `--force`; it can't be accepted.
+  Only removing the entry (`airlock block --remove N`) undoes it. A docked skill you block later stays
+  installed until you vent it; `airlock verify` reports it. Block entries win over trust entries.
+- **What an entry matches.** `source` (an id in sources.json), `owner` (a GitHub user or org, or
+  `host/owner`), `repo` (`owner/name`, or `host/owner/name`), `path` (a folder inside the source;
+  with `source`, `owner` or `repo`), `skill` (a skill id), `commit` (7+ hex), `tree` (the
+  `tree_sha256` of one exact version). Every key an entry gives must match. Entries are matched
+  against airlock's own records (sources.json, the index, the lock), never against what a skill says
+  about itself: a frontmatter `author` can claim anything.
+- **Defaults.** Anthropic's skills repository, and the `plugins/` folder of its official plugin
+  marketplace. Its `external_plugins/` are third parties and are not trusted until you say so.
+  Local directories (`airlock inspect ./dir`, `airlock audit ./dir`) are trusted only with an entry
+  such as `--source local --path ~/work/skills`.
+- **Safe to get wrong.** An entry with an unknown key, or with nothing to match on, stops airlock
+  with an error rather than being read as "everything". So does a `trust.json` that isn't valid JSON.
+  Every change is logged in `decisions.jsonl`.
 
 ## Works across agents
 
@@ -306,6 +345,7 @@ into `~/.claude/settings.json`, keeping everything else, and backs it up first. 
 | `airlock dock <skill> --temp 7d \| --keep [--agent …]` | install from quarantine |
 | `airlock vent <skill…> \| --expired` | remove skills Airlock installed |
 | `airlock list` | docked and quarantined skills |
+| `airlock trust` / `airlock block` `[--repo …\|--owner …\|--source …] [--path …] [--skill … --commit …] --reason "…"` | add to your trust list or block list; no flags lists both; `--remove N` |
 | `airlock update [name…] [--apply]` | after `sync`: what changed in docked skills and what the audit says now; installs only with `--apply` |
 | `airlock verify` | check installed files against the lock |
 | `airlock budget [--days 30]` | context cost, unused skills, overlaps |

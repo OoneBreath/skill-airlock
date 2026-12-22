@@ -64,7 +64,7 @@
             "type": "string", "pattern": "^[0-9a-f]{12}$",
             "description": "first 12 hex of sha256(rule, file, the matched text with whitespace normalised[, occurrence number when the same text repeats in the file]). No line number: survives lines moving, changes when the content changes."
           },
-          "rule": {"type": "string"},
+          "rule": {"type": "string", "description": "the audit rule; untrusted-code and blocked-by-you come from your trust list (trust.json), llm-review from a semantic review"},
           "severity": {"enum": ["high", "medium", "low"]},
           "file": {"type": "string", "description": "relative to the skill root"},
           "line": {"type": "integer", "description": "1-based; 0 for a finding about the whole file"},

@@ -16,8 +16,23 @@
     installed under the old name.
   - **Plugins.** The plugin's hooks, MCP config and hook scripts are compared too; `lock.json` now
     records the plugin's file hashes and the skill's origin (locks from 0.3 still work).
+- **Trust list and block list: `airlock trust`, `airlock block`.** In `~/.skill-airlock/trust.json` you
+  say whose code you run without reading it, and what you never want. Entries match a source, an owner
+  or repo (host included), a folder inside it, a skill, a commit or one exact tree, against airlock's
+  own records only (never a skill's frontmatter).
+  - **A skill with scripts that no trust entry matches is REVIEW at least** (`untrusted-code`, MEDIUM),
+    whatever the static rules find. Accepting it pins it to the scripts' content. Skills without
+    scripts are unaffected, and trust lifts only this finding: static findings still count.
+  - **Blocked skills are never used or docked** (`blocked-by-you`, HIGH): hidden from `find`, refused by
+    `use`, `dock` and `update --apply` even with `--force`, never acceptable. `verify` reports a docked
+    skill you block later; it stays installed until you vent it.
+  - **Defaults:** Anthropic's skills repository and the `plugins/` folder of its official marketplace
+    (not `external_plugins/`). Local directories are untrusted until you add them. A malformed entry
+    or file stops airlock with an error; every change is logged in `decisions.jsonl`.
+  - Changes in verdicts: community and local skills with scripts that were CLEAN or OK are now REVIEW
+    until you trust their source.
 - **Decision log.** `decisions.jsonl` now also records every dock, update and vent, with commit,
-  verdict, mode, expiry and whether `--force` overrode a BLOCK.
+  verdict, mode, expiry and whether `--force` overrode a BLOCK, and every trust and block change.
 
 ## 0.3.0: findings you can act on
 

@@ -16,7 +16,8 @@ Working notes for v0.1–v0.4. Short on purpose; details are decided when the co
 
 ```
 ~/.skill-airlock/
-  sources.json        # catalogs you trust (copied from sources.default.json on first run)
+  sources.json        # catalogs airlock mirrors (copied from sources.default.json on first run)
+  trust.json          # your trust list and block list (copied from trust.default.json on first use)
   mirrors/<source>/   # shallow git clones of github/git sources
   index.json          # one entry per skill: id, name, description, source, path, commit, token estimates
   quarantine/<id>/    # skill/ (the copy), meta.json (hashes, verdict), audit.txt; never inside an agent's skills dir
@@ -71,6 +72,27 @@ reading it. `SKILL.md` tells the agent the same.
 
 Verdicts: any HIGH is **BLOCK** (the agent recommends against it; only the user can override with
 `--force`), MEDIUM is **REVIEW**, LOW only is **OK**, nothing is **CLEAN**.
+
+## Trust list: why scripts from unknown sources are REVIEW
+
+Pattern rules catch what they were written for; code written to dodge them gets through. Reading
+the scripts is the only real check, so the audit says when nobody has vouched for them:
+- A skill with scripts (anything the audit counts as a script, including files SKILL.md runs) whose
+  provenance no trust entry matches gets `untrusted-code` (MEDIUM, so at least REVIEW). Accepting it
+  pins it to every script's sha256: "I read these scripts", not "I trust this source".
+- A block entry gives `blocked-by-you` (HIGH), which neither `--force` nor `accept` gets past: it is a
+  standing decision of the user, and `--force` is for one call. Undoing it is an edit to the list.
+- **Provenance comes from airlock's records only**: the source id and the repo it mirrors
+  (sources.json), the path inside it and the commit (index), the tree digest (the quarantine or the
+  lock). Nothing the skill says about itself, such as a frontmatter author, is used.
+- The policy is applied when a report is made and again whenever a stored report is used
+  (`use`, `dock`, `accept`, `review-check`, `update --apply`), so an entry added or removed after an
+  inspect counts at once. `verify` checks docked skills against the block list.
+- Matching is strict: every key must match, a key the skill has no value for never matches, `path`
+  matches whole folders, `owner` and `repo` include the host. A malformed entry or file is an error,
+  never "match everything" or "no policy".
+- Deliberately no score. A number would hide the evidence, and signals such as stars or downloads
+  need a central service, which airlock never contacts.
 
 ## Semantic review: why the reviewer can only raise
 
