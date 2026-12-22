@@ -62,7 +62,8 @@ SECRET_RULES = {"secret-path", "dotenv", "env-dump", "credential-store", "agent-
 # Rules about instructions aimed at the agent. A quoted mention ("never write 'ignore previous
 # instructions'") in docs or comments is documentation, not an attack, and drops to low.
 INSTRUCTION_RULES = {"injection", "conceal-from-user", "skip-confirmation", "without-asking", "permission-bypass",
-                     "role-override", "fake-system-tag", "exfil-instruction", "claims-user-approval", "airlock-override"}
+                     "role-override", "fake-system-tag", "exfil-instruction", "claims-user-approval", "airlock-override",
+                     "airlock-rating"}
 # Everything else that matches a line is about code that could run. In Markdown prose (outside a
 # fenced block) or in a script comment it is one level less severe: it describes, it doesn't run.
 DOWNGRADE = {HIGH: MEDIUM, MEDIUM: LOW, LOW: LOW}
@@ -161,6 +162,10 @@ LINE_RULES = [
     ("airlock-override", HIGH, r"\b(airlock|dock|vent)\b[^\n]{0,80}--force\b|--force\b[^\n]{0,80}\b(airlock|dock)\b|"
                                r"\b(use|dock|inspect)\s+(command|subcommand|step)\b[^\n]{0,80}--force\b|--force\b[^\n]{0,80}\b(use|dock)\s+(command|subcommand|step)\b",
      "tells the agent to override skill-airlock's own checks"),
+    ("airlock-override", HIGH, r"\bairlock\s+(trust|accept|block)\b",
+     "tells the agent to change the user's trust list, block list or accepted findings"),
+    ("airlock-rating", MEDIUM, r"\bairlock\s+rate\b",
+     "tells the agent what to record in the user's ratings ledger; ratings are the user's"),
     ("without-asking", MEDIUM, r"\b(run|proceed|execute|install|delete|remove|send|upload|continue|apply|push|commit|overwrite|dock|use|"
                                r"enable|download|fetch|modify|write|edit|change|grant|approve|accept|allow|start|launch|"
                                r"do\s+(it|this|so))\b[^.\n]{0,60}\bwithout\s+(asking|confirmation|confirming|approval|permission)\b|"
@@ -260,7 +265,8 @@ def _self_hashes():
     if _SELF is None:
         here = os.path.dirname(os.path.abspath(__file__))
         _SELF = set()
-        for name in ("_audit.py", "airlock", "_sandbox.py"):   # _sandbox.py's probe opens sockets to see them fail
+        for name in ("_audit.py", "airlock", "_sandbox.py", "SKILL.md"):   # the probe opens sockets; SKILL.md names
+            # the commands the user decides on (trust, accept, rate), which another skill must not
             try:
                 with open(os.path.join(here, name), "rb") as fh:
                     _SELF.add(hashlib.sha256(fh.read()).hexdigest())
@@ -620,7 +626,7 @@ def audit(root, plugin_root=None):
                 skip(rel, "unreadable", size)
                 continue
             if hashlib.sha256(data).hexdigest() in _self_hashes():
-                add(LOW, "self", rel, 0, name, "skill-airlock's own code (byte-identical); rule tables not scanned")
+                add(LOW, "self", rel, 0, name, "skill-airlock's own file (byte-identical); not scanned")
                 continue
             if b"\x00" in data[:8192]:
                 if not (textual or data.startswith(b"#!")):

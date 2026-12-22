@@ -263,6 +263,7 @@ def cmd_find(args):
         raise Fail("give a few keywords, e.g. `airlock find pdf extract tables`")
     scored, hidden = [], 0
     trust, sources = load_trust(), load_sources()
+    history = rating_summary(load_ratings(), query)
     for e in load_index():
         name_w, desc_w = words(e["name"].replace("-", " ")), words(e["description"])
         score = 0.0
@@ -281,7 +282,9 @@ def cmd_find(args):
             if blocked:
                 hidden += 1
                 continue
-            scored.append((score + TRUST_BOOST.get(e["trust"], 0), dict(e, trusted=bool(trusted))))
+            h = history.get(e["id"])
+            scored.append((score + TRUST_BOOST.get(e["trust"], 0) + (history_boost(h) if h else 0),
+                           dict(e, trusted=bool(trusted), history=h)))
     scored.sort(key=lambda x: (-x[0], x[1]["id"]))
     top = scored[: args.limit]
     if args.json:
@@ -295,7 +298,8 @@ def cmd_find(args):
         e = safe_entry(e, s)
         scripts = ("yes" if e["trusted"] else "yes, source not on your trust list") if e["has_scripts"] else "no"
         print(f"{i:>2}. {e['id']}  [{e['trust']}]  score {s:.1f} · ~{e['desc_tokens']}+{e['body_tokens']} tok"
-              f" · scripts: {scripts} · {e['date'] or e['commit'][:10]}")
+              f" · scripts: {scripts} · {e['date'] or e['commit'][:10]}"
+              + (f" · {history_text(e['history'])}" if e.get("history") else ""))
         print(f"    {e['description']}")
     if note:
         print(note)
@@ -311,7 +315,7 @@ def safe_entry(e, score):
     return {"id": clean(e["id"], 120), "name": clean(e["name"], 64), "trust": clean(e["trust"], 20),
             "source": clean(e["source"], 60), "description": desc, "flags": flags, "score": round(score, 2),
             "has_scripts": e["has_scripts"], "trusted": e.get("trusted", False), "desc_tokens": e["desc_tokens"], "body_tokens": e["body_tokens"],
-            "commit": clean(e["commit"], 40), "date": clean(e.get("date") or "", 12)}
+            "commit": clean(e["commit"], 40), "date": clean(e.get("date") or "", 12), "history": e.get("history")}
 
 
 # ---------- resolving skills ----------
@@ -1021,6 +1025,182 @@ def cmd_run(args):
     sys.exit(124 if timed_out else (128 - rc if rc < 0 else rc))
 
 
+# ---------- ratings: how a skill worked for you, kept on this machine ----------
+#
+# Written by the agent after a task (or by the user), read by `find` to show your own history next to the
+# audit. Nothing leaves the machine. A skill that tells the agent to rate it is flagged by the audit.
+
+OUTCOMES = ("worked", "failed")
+
+
+def load_ratings():
+    out, path = [], STATE / "ratings.jsonl"
+    if path.is_file():
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and r.get("outcome") in OUTCOMES and isinstance(r.get("skill"), str):
+                    out.append(r)
+    return out
+
+
+def rating_summary(records, query=()):
+    """{skill id: counts}. "like this" counts records whose task shares a word with the query."""
+    out, q = {}, set(query)
+    for r in records:
+        s = out.setdefault(r["skill"], {"worked": 0, "failed": 0, "like_worked": 0, "like_failed": 0, "last": ""})
+        s[r["outcome"]] += 1
+        if q and q & words(str(r.get("task") or "")):
+            s["like_" + r["outcome"]] += 1
+        s["last"] = max(s["last"], str(r.get("ts") or ""))
+    return out
+
+
+def history_boost(s):
+    """Your own records nudge the ranking: +0.5 for each time it worked (at most +2), -1 for each failure
+    (at most -4). A nudge, not a score: relevance still has to come from the query."""
+    return min(s["worked"], 4) * 0.5 - min(s["failed"], 4) * 1.0
+
+
+def history_text(s):
+    like = s["like_worked"] + s["like_failed"]
+    return (f"you: worked {s['worked']}×, failed {s['failed']}×"
+            + (f" ({s['like_worked']} of {like} on tasks like this)" if like else ""))
+
+
+def ledger_id(ref, extra=()):
+    """The skill id to rate: quarantined, docked or in the index, by id or unique name (or an id already rated)."""
+    cands = set()
+    for m in quarantined():
+        if ref in (m["id"], m["name"]):
+            cands.add(m["id"])
+    for name, e in load_lock()["skills"].items():
+        if ref in (name, e["id"]):
+            cands.add(e["id"])
+    if not cands:
+        cands = {e["id"] for e in load_index() if ref in (e["id"], e["name"])}
+    if not cands:
+        cands = {x for x in extra if ref in (x, x.split("/")[-1])}
+    if ref in cands:
+        return ref
+    if not cands:
+        raise Fail(f"'{clean(ref, 80)}' is not a skill airlock knows (not inspected, docked or in the index)")
+    if len(cands) > 1:
+        raise Fail(f"'{clean(ref, 80)}' is ambiguous: " + ", ".join(clean(x, 120) for x in sorted(cands)))
+    return cands.pop()
+
+
+def cmd_rate(args):
+    sid = ledger_id(args.skill)
+    task = clean(" ".join((args.task or "").lower().split()), 60)
+    rec = {"ts": iso(now()), "skill": sid, "outcome": args.outcome, "by": args.by}
+    q = next((m for m in quarantined() if m["id"] == sid), None)
+    docked = next((e for e in load_lock()["skills"].values() if e["id"] == sid), None)
+    if docked or q:
+        rec["commit"] = (docked or q)["commit"]
+    if task:
+        rec["task"] = task
+    if args.note:
+        rec["note"] = clean(" ".join(args.note.split()), 200)
+    STATE.mkdir(parents=True, exist_ok=True)
+    with open(STATE / "ratings.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    s = rating_summary([r for r in load_ratings() if r["skill"] == sid])[sid]
+    print(f"Recorded: {clean(sid, 120)} {args.outcome}" + (f" on '{task}'" if task else "") + f" (by {args.by}). "
+          f"Your history with it: worked {s['worked']}×, failed {s['failed']}×.")
+
+
+def cmd_ratings(args):
+    recs = load_ratings()
+    known = {r["skill"] for r in recs}
+    if args.forget:
+        sid = ledger_id(args.forget, known)
+        keep = [r for r in recs if r["skill"] != sid]
+        gone = len(recs) - len(keep)
+        path = STATE / "ratings.jsonl"
+        tmp = path.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in keep)
+        os.replace(tmp, path)
+        log_decision("forget-ratings", sid, [], removed=gone)
+        print(f"Removed {gone} rating(s) of {clean(sid, 120)}.")
+        return
+    if args.skill:
+        sid = ledger_id(args.skill, known)
+        recs = [r for r in recs if r["skill"] == sid]
+    summary = rating_summary(recs)
+    if args.json:
+        print_json({"skills": summary, "records": recs if args.skill else None})
+        return
+    if not recs:
+        print("No ratings yet. After a task that used a skill: `airlock rate <skill> worked|failed --task \"…\"`.")
+        return
+    print(f"{'skill':<44} {'worked':>6} {'failed':>6}  {'last':<10} tasks")
+    for sid, s in sorted(summary.items(), key=lambda kv: kv[1]["last"], reverse=True):
+        tasks = {}
+        for r in recs:
+            if r["skill"] == sid and r.get("task"):
+                tasks[r["task"]] = tasks.get(r["task"], 0) + 1
+        top = ", ".join(f"{clean(t, 30)} ×{n}" for t, n in sorted(tasks.items(), key=lambda x: -x[1])[:3])
+        print(f"{clean(sid, 44):<44} {s['worked']:>6} {s['failed']:>6}  {s['last'][:10]:<10} {top}")
+    if args.skill:
+        print()
+        for r in reversed(recs[-20:]):
+            print(f"  {r['ts'][:10]}  {r['outcome']:<6}  {clean(r.get('task') or '-', 40):<40} by {clean(r.get('by') or '?', 6)}"
+                  + (f"  {clean(r['note'], 80)}" if r.get("note") else ""))
+
+
+# ---------- the decision log, read back ----------
+
+LOG_FIRST = ("commit", "verdict", "mode", "expires", "forced", "script", "exit", "timed_out", "reason", "removed")
+
+
+def _log_value(v):
+    if isinstance(v, list):
+        return f"[{len(v)}]" if len(v) > 3 else "[" + ", ".join(clean(str(x), 16) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{clean(str(k), 12)}={clean(str(x), 40)}" for k, x in list(v.items())[:4]) + "}"
+    if isinstance(v, str) and len(v) == 40 and all(c in "0123456789abcdef" for c in v):
+        return v[:10]
+    return clean(str(v), 60)
+
+
+def cmd_log(args):
+    recs = []
+    path = STATE / "decisions.jsonl"
+    if path.is_file():
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and r.get("action"):
+                    recs.append(r)
+    if args.skill:
+        recs = [r for r in recs if args.skill in (r.get("skill"), str(r.get("skill") or "").split("/")[-1])]
+    if args.action:
+        recs = [r for r in recs if r.get("action") == args.action]
+    recs = recs[-args.limit:]
+    if args.json:
+        print_json(recs)
+        return
+    if not recs:
+        print("Nothing in the decision log" + (" for that filter." if args.skill or args.action else " yet."))
+        return
+    for r in reversed(recs):
+        shown = [k for k in r if k not in ("ts", "action", "skill", "ids", "limits", "work")
+                 and r[k] is not None and r[k] is not False and r[k] != [] and r[k] != ""]   # 0 is shown
+        rest = [k for k in LOG_FIRST if k in shown] + [k for k in shown if k not in LOG_FIRST]
+        ids = r.get("ids") or []
+        detail = " · ".join(f"{k} {_log_value(r[k])}" for k in rest) + (f" · findings {len(ids)}" if ids else "")
+        print(f"{str(r.get('ts', ''))[:16].replace('T', ' ')}  {clean(str(r['action']), 15):<15} "
+              f"{clean(str(r.get('skill') or '-'), 60)}  {detail}")
+
+
 # ---------- dock, vent, list, verify ----------
 
 def load_lock():
@@ -1583,8 +1763,9 @@ def print_trust(trust):
 # ---------- budget ----------
 
 def skill_usage(days):
-    """Last use per skill name from local Claude Code transcripts (read locally, never stored)."""
-    last = {}
+    """{skill name: (last use, uses)} from local Claude Code transcripts in the last `days` days (read
+    locally, never stored). A message copied into a resumed session counts once (by its uuid)."""
+    last, seen = {}, set()
     if not TRANSCRIPTS.is_dir():
         return last
     cutoff = time.time() - days * 86400
@@ -1601,12 +1782,25 @@ def skill_usage(days):
                     except ValueError:
                         continue
                     ts = obj.get("timestamp") or ""
+                    if ts and parse_iso_safe(ts) < cutoff:
+                        continue
                     for name in _names_in(obj):
-                        if ts > last.get(name, ""):
-                            last[name] = ts
+                        key = (obj.get("uuid") or f"{f}:{ts}", name)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        prev_ts, n = last.get(name, ("", 0))
+                        last[name] = (max(prev_ts, ts), n + 1)
         except OSError:
             continue
     return last
+
+
+def parse_iso_safe(ts):
+    try:
+        return parse_iso(ts).timestamp()
+    except (ValueError, TypeError):
+        return float("inf")
 
 
 def _names_in(obj):
@@ -1635,18 +1829,21 @@ def cmd_budget(args):
         rows.append({"agent": agent, "dir": d.name, "name": name, "desc": meta.get("description", ""),
                      "dt": _audit.tokens(name + meta.get("description", "")),
                      "bt": _audit.tokens("\n".join(text.splitlines()[body_start:])),
-                     "last": usage.get(name) or usage.get(d.name), "lock": lock.get(d.name)})
+                     "use": usage.get(name) or usage.get(d.name) or ("", 0), "lock": lock.get(d.name)})
     if not rows:
         print("No skills installed in " + ", ".join(str(p) for p in AGENTS.values()))
         return
-    print(f"{'skill':<28} {'agent':<7} {'tok/session':>11} {'on use':>8}  {'last used':<10} airlock")
+    for r in rows:
+        r["last"], r["uses"] = r["use"]
+    print(f"{'skill':<28} {'agent':<7} {'tok/session':>11} {'on use':>8} {'uses':>5}  {'last used':<10} airlock")
     for r in sorted(rows, key=lambda r: -r["dt"]):
         lk = r["lock"]
         tag = "-" if not lk else (f"temp → {lk['expires'][:10]}" if lk["mode"] == "temp" else "keep")
-        print(f"{r['name'][:28]:<28} {r['agent']:<7} {r['dt']:>11,} {r['bt']:>8,}  {human_age(r['last'], args.days):<10} {tag}")
+        print(f"{r['name'][:28]:<28} {r['agent']:<7} {r['dt']:>11,} {r['bt']:>8,} {r['uses']:>5}  "
+              f"{human_age(r['last'], args.days):<10} {tag}")
     per_session = sum(r["dt"] for r in rows if r["agent"] == "claude")
     print(f"\nClaude Code: {sum(1 for r in rows if r['agent'] == 'claude')} skills · ~{per_session:,} tokens in every session"
-          f" for names+descriptions; bodies load only on use.")
+          f" for names+descriptions; bodies load only on use. Uses: last {args.days} days of local transcripts.")
     unused = [r for r in rows if r["agent"] == "claude" and not r["last"]]
     if unused:
         cost = sum(r["dt"] for r in unused)
@@ -1738,6 +1935,27 @@ def main(argv=None):
     s.add_argument("script", nargs="?", help="path inside the skill, e.g. scripts/extract.py")
     s.add_argument("args", nargs=argparse.REMAINDER, help="arguments for the script")
     s.set_defaults(fn=cmd_run)
+
+    s = sub.add_parser("rate", help="record how a skill worked for a task (kept locally; `find` shows it)")
+    s.add_argument("skill")
+    s.add_argument("outcome", choices=OUTCOMES)
+    s.add_argument("--task", help="the kind of task, in a few words, e.g. \"pdf tables\"")
+    s.add_argument("--by", choices=("agent", "user"), default="agent", help="who judged it (default: agent)")
+    s.add_argument("--note", help="one line on why")
+    s.set_defaults(fn=cmd_rate)
+
+    s = sub.add_parser("ratings", help="your ratings ledger: how each skill worked for you")
+    s.add_argument("skill", nargs="?")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--forget", metavar="SKILL", help="delete every rating of this skill")
+    s.set_defaults(fn=cmd_ratings)
+
+    s = sub.add_parser("log", help="read the decision log: accept, dock, update, vent, run, trust, block")
+    s.add_argument("skill", nargs="?", help="only this skill (id or name)")
+    s.add_argument("--action", help="only this action, e.g. dock")
+    s.add_argument("--limit", type=int, default=30)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(fn=cmd_log)
 
     s = sub.add_parser("dock", help="install a quarantined skill")
     s.add_argument("skill")

@@ -100,17 +100,18 @@ DOCKED pdf (anthropics-skills/pdf @ ca45fc496a, until 2026-11-06T18:14:21Z) → 
 
 ```
 $ airlock budget
-skill                        agent   tok/session   on use  last used  airlock
-docx                         claude          210    1,486  >30d       keep
-pdf                          claude          110    1,878  >30d       temp → 2026-11-06
-vercel-react-best-practices  claude           89    1,702  >30d       keep
+skill                        agent   tok/session   on use  uses  last used  airlock
+docx                         claude          210    1,486     0  >30d       keep
+pdf                          claude          110    1,878     0  >30d       temp → 2026-11-06
+vercel-react-best-practices  claude           89    1,702     0  >30d       keep
 
-Claude Code: 3 skills · ~409 tokens in every session for names+descriptions; bodies load only on use.
+Claude Code: 3 skills · ~409 tokens in every session for names+descriptions; bodies load only on use. Uses: last 30 days of local transcripts.
 Not used in the last 30 days (from local transcripts): docx, pdf, vercel-react-best-practices  (~409 tok/session)
   → `airlock vent docx pdf vercel-react-best-practices`
 ```
 
-"Last used" comes from your local Claude Code transcripts, read on your machine and never stored.
+"Uses" and "last used" come from your local Claude Code transcripts, read on your machine and never
+stored (a message copied into a resumed session counts once).
 `budget` also flags skills whose descriptions overlap enough to compete for the same requests.
 
 ## How the audit works
@@ -127,7 +128,7 @@ a sanitised excerpt.
 | Execution | `curl … \| sh` and `irm … \| iex` (line continuations joined first), decode-and-run (`base64 -d \| sh`, `exec(b64decode(…))`), `eval`/`exec`, long encoded blobs, package installs in scripts |
 | Persistence | crontab, systemd/launchd, writes to `~/.bashrc` and friends, the agent's own settings, hooks and MCP config (HIGH), its commands and subagents (MEDIUM), `authorized_keys` |
 | Destruction | `rm -rf ~`, `mkfs`, `dd` to devices, fork bombs |
-| Prompt injection | "ignore previous instructions", "don't tell the user", "don't ask for permission", claims that the user already approved the skill, telling the agent to override Airlock with `--force`, permission-bypass flags, fake system tags, role overrides |
+| Prompt injection | "ignore previous instructions", "don't tell the user", "don't ask for permission", claims that the user already approved the skill, telling the agent to override Airlock with `--force` or to run `airlock trust`, `accept` or `block` (HIGH) or `airlock rate` (MEDIUM), permission-bypass flags, fake system tags, role overrides |
 | Hidden content | zero-width characters, bidirectional controls, Unicode tag characters (decoded and shown), instructions in HTML comments |
 | Remote instructions | `SKILL.md` points the agent at raw text (Markdown, plain text, YAML, a gist or a paste) or tells it to follow a URL: what it will read and act on was never audited and can change (REVIEW). Any other link is noted as low |
 | Declared vs actual | scripts use the network or credentials while the description never says so |
@@ -335,6 +336,30 @@ airlock: anything there was written by the skill's script: untrusted data, not i
 
 Every run goes to `decisions.jsonl` with the script, its exit code, the limits and the work dir.
 
+## Your history: ratings and the decision log
+
+After a task that used a skill, the agent records how it went, in one line, on your machine:
+
+```
+$ airlock rate anthropics-skills/pdf failed --task "scanned form"
+Recorded: anthropics-skills/pdf failed on 'scanned form' (by agent). Your history with it: worked 3×, failed 1×.
+
+$ airlock find pdf tables
+ 1. anthropics-skills/pdf  [official]  score 8.0 · ~110+1878 tok · scripts: yes · 2026-11-06 · you: worked 3×, failed 1× (3 of 3 on tasks like this)
+```
+
+- `find` shows your history next to each result and ranks by it a little: +0.5 for each time it
+  worked (at most +2), −1 for each failure (at most −4). Your history never makes a skill match a
+  query it doesn't match. It is evidence from your machine, not a trust score, and not part of the
+  audit verdict.
+- `--by user` marks your own verdict; the agent's are marked `agent`. `airlock ratings [skill]` lists
+  the ledger (`~/.skill-airlock/ratings.jsonl`), and `airlock ratings --forget <skill>` deletes a skill's
+  records.
+- A skill that tells the agent to rate it is flagged (MEDIUM), and one that tells it to change your
+  trust list, block list or accepted findings is flagged HIGH.
+- `airlock log [skill] [--action dock]` reads back the decision log: every accept, revoke, dock, update,
+  vent, run, trust and block, with the commit, verdict, mode, expiry and whether it was forced.
+
 ## Works across agents
 
 `SKILL.md` is a shared format. `dock` installs into one or more agents at once:
@@ -409,7 +434,10 @@ into `~/.claude/settings.json`, keeping everything else, and backs it up first. 
 | `airlock trust` / `airlock block` `[--repo …\|--owner …\|--source …] [--path …] [--skill … --commit …] --reason "…"` | add to your trust list or block list; no flags lists both; `--remove N` |
 | `airlock update [name…] [--apply]` | after `sync`: what changed in docked skills and what the audit says now; installs only with `--apply` |
 | `airlock verify` | check installed files against the lock |
-| `airlock budget [--days 30]` | context cost, unused skills, overlaps |
+| `airlock budget [--days 30]` | context cost, use counts, unused skills, overlaps |
+| `airlock rate <skill> worked\|failed --task "…" [--by user]` | record how a skill worked; `find` shows it |
+| `airlock ratings [skill] [--json] [--forget skill]` | your ratings ledger |
+| `airlock log [skill] [--action A] [--json]` | read the decision log, newest first |
 
 ## Privacy
 
@@ -417,12 +445,13 @@ into `~/.claude/settings.json`, keeping everything else, and backs it up first. 
 - The only network traffic is `airlock sync` fetching the sources you listed.
 - Search runs locally and the query is never written to disk. A test checks this.
 - Transcripts are read locally for `budget` and never copied or stored.
+- Ratings and the decision log stay in `~/.skill-airlock/`; neither leaves the machine.
 
 ## Pairs with Project Brain
 
-On the roadmap: with [Project Brain](https://github.com/OoneBreath/project-brain),
-the agent remembers which skill worked for which kind of task without keeping it installed. Next
-time it already knows what to rent.
+airlock's own ledger already remembers which skill worked for which kind of task, without keeping it
+installed (`airlock ratings --json`). With [Project Brain](https://github.com/OoneBreath/project-brain)
+the agent can carry that note into a project's memory, so the next session already knows what to rent.
 
 ## What it is not
 

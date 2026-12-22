@@ -12,6 +12,18 @@
   `bwrap`, no user namespaces. A probe checks the sandbox before every run, and a missing control
   (macOS, Windows, kernels without Landlock ABI 3) means a refusal that names it. `--check` shows what
   this machine enforces. Runs go to the decision log. Gate, block list and `--force` work as for `use`.
+- **Ratings ledger.** `airlock rate <skill> worked|failed --task "…" [--by user]` records how a skill
+  worked, on this machine only. `find` shows your history next to each result (`you: worked 4×,
+  failed 1×`, and how often on tasks like this one) and ranks by it a little: +0.5 per success up to +2,
+  −1 per failure down to −4, never creating a match. `airlock ratings [skill]` lists the ledger;
+  `--forget` deletes a skill's records.
+- **`airlock log`** reads the decision log back (accept, revoke, dock, update, vent, run, trust, block,
+  forget-ratings), newest first, filtered by skill or action.
+- **`budget` counts uses** per skill over the window, from local transcripts (a message copied into a
+  resumed session counts once), next to the last use.
+- **Audit:** a skill that tells the agent to run `airlock trust`, `accept` or `block` is HIGH
+  (`airlock-override`); one that tells it to run `airlock rate` is MEDIUM (`airlock-rating`). A
+  byte-identical copy of skill-airlock's own `SKILL.md` and `_sandbox.py` is recognised as its own.
 
 ## 0.4.0: what changed, and whose code you trust
 
