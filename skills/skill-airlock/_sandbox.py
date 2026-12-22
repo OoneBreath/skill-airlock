@@ -362,6 +362,7 @@ def mac_profile(spec):
         "(version 1)",
         "(deny default)",
         "(allow file-read-metadata)",                 # stat anything: that a file exists, never what it holds
+        '(allow file-read-data (literal "/"))',          # every process reads "/" at start (dyld); its names only
         "(allow sysctl-read)",
         "(allow signal (target self))",
         "(allow process-info* (target self))",

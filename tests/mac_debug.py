@@ -14,15 +14,7 @@ skill = tmp / "skill"
 skill.mkdir()
 (skill / "s.py").write_text("print('script ran')\n")
 base = _sandbox.mac_profile
-EXTRA = {
-    "base": [],
-    "+map-exec": ["(allow file-map-executable)"],
-    "+prefs": ["(allow user-preference-read)"],
-    "+mach-all": ["(allow mach-lookup)"],
-    "+read-all": ["(allow file-read*)"],
-    "+map+prefs+mach": ["(allow file-map-executable)", "(allow user-preference-read)", "(allow mach-lookup)"],
-    "allow-default": ["(allow default)"],
-}
+EXTRA = {"base": []}
 cmds = {"true": ["/usr/bin/true"], "py": [sys.executable, "-I", "-c", "print('hi')"],
         "py-script": [sys.executable, "-I", str(skill / "s.py")]}
 print("python:", sys.executable, os.path.realpath(sys.executable))
@@ -42,10 +34,10 @@ time.sleep(2)
 print("---- denials for our processes ----")
 out = subprocess.run(["log", "show", "--last", "5m", "--style", "compact", "--predicate", 'sender == "Sandbox"'],
                      capture_output=True, text=True).stdout
-keep = [x for x in out.splitlines() if "deny" in x and any(k in x for k in ("python", "Python", "true(", "sandbox-exec"))]
+keep = [x for x in out.splitlines() if "deny" in x and any(f"Sandbox: {k}" in x for k in ("python", "Python", "true", "node", "bash", "sh("))]
 seen = {}
 for x in keep:
-    k = x.split("deny", 1)[1][:160]
+    k = x.split("Sandbox: ", 1)[1][:180]
     seen[k] = seen.get(k, 0) + 1
 for k, n in sorted(seen.items(), key=lambda kv: -kv[1])[:80]:
     print(f"{n:>4} deny{k}")
