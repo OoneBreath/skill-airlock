@@ -332,7 +332,7 @@ def run(argv, spec, stdin=None, capture=False):
 
 def tidy(work):
     """After a run (every process gone): remove links that lead out of the work dir and anything that is not
-    a file, folder or link, so whoever reads the output can't be pointed at ~/.ssh or hang on a FIFO.
+    a file, folder or link, so whoever reads the output can't be pointed at your private files or hang on a FIFO.
     Returns [(relative path, what it was)]."""
     import stat as st
     work, removed = os.path.realpath(work), []

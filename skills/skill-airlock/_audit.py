@@ -260,7 +260,7 @@ def _self_hashes():
     if _SELF is None:
         here = os.path.dirname(os.path.abspath(__file__))
         _SELF = set()
-        for name in ("_audit.py", "airlock"):
+        for name in ("_audit.py", "airlock", "_sandbox.py"):   # _sandbox.py's probe opens sockets to see them fail
             try:
                 with open(os.path.join(here, name), "rb") as fh:
                     _SELF.add(hashlib.sha256(fh.read()).hexdigest())
