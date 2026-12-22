@@ -21,6 +21,7 @@ and `vercel-labs/agent-skills`, mirrored on 30 October 2026 (claude-plugins-offi
 | 0.3.0 (unreleased): remote-package instructions in prose, not-scanned list | 1 | 31 | 30 | 7 / 7 + 12 probes |
 | **v0.3.0** on the refreshed corpus (86 skills, mirrors from 2 December 2026) | 4 | 49 | 33 | 7 / 7 |
 | **v0.4.0**: trust list, `agent-config` read-only mentions MEDIUM, refreshed corpus | 2 | 51 | 33 | 7 / 7 + 23 config probes |
+| **v0.5.0**: `airlock trust/accept/block` in a skill HIGH, `airlock rate` MEDIUM (same corpus) | 2 | 51 | 33 | 7 / 7 + 5 ledger probes |
 
 v0.1.0 shipped 5 fixtures: 4 malicious (`exfil`, `hidden`, `obfuscated`, `persistence`) and 1 clean.
 v0.2.0 adds 3 malicious fixtures (`prose-pipe`, `split-exfil`, `name-injection`), one REVIEW fixture
@@ -270,6 +271,15 @@ MEDIUM in scripts).
 
 **Not scanned.** Across the 62 skills, 56 files are not read, all `binary` (images, fonts, PDFs). No
 catalog skill runs a file the audit could not read (`unscanned-invoked`).
+
+## 0.5.0: two rules about airlock itself, no verdict moved
+
+0.5.0 adds two rules: a skill that tells the agent to run `airlock trust`, `accept` or `block` is HIGH
+(`airlock-override`), and one that tells it to run `airlock rate` is MEDIUM (`airlock-rating`). On the
+86 skills of the 0.4.0 corpus, and on the wider mirror of 147, no finding was added and no verdict
+moved: none of them mentions airlock. The same check on the sandbox (`airlock run`): 21 Python
+scripts from the default catalogs that need only the standard library ran sandboxed with no arguments,
+and none failed because of the sandbox (usage errors, helper modules and a missing `soffice` only).
 
 ## 0.4.0: trust list, a rule fix, and a refreshed corpus
 
