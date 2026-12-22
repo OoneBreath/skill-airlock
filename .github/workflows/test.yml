@@ -23,7 +23,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
+      - name: Sandbox controls on this runner
+        run: python3 skills/skill-airlock/airlock run --check || true
       - name: Unit tests (stdlib only, no dependencies)
         run: python3 -m unittest discover -s tests -v
+        env:
+          # Linux runners must run the sandbox tests, not skip them; macOS has no sandbox yet (refusal tested)
+          AIRLOCK_REQUIRE_SANDBOX: ${{ runner.os == 'Linux' && '1' || '' }}
       - name: CLI smoke test
         run: python3 skills/skill-airlock/airlock --version

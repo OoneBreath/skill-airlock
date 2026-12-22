@@ -49,14 +49,15 @@ Ordered by what makes the tool useful soonest. Versions are targets, not promise
 
 ## v0.5: learn from use
 
-- [ ] Sandboxed runs of a skill's bundled scripts, only where the OS really enforces it (no network,
-      empty environment, read-only skill and toolchain, writes only in a fresh work dir, no access to
-      `~/.ssh` and the like, CPU/memory/process/time limits), and a refusal naming the missing control
-      otherwise. Moved from v0.3 after checking the ground: on Ubuntu 24.04
-      `kernel.apparmor_restrict_unprivileged_userns = 1`, so `bwrap` often can't start without an
-      AppArmor profile, and macOS doesn't enforce a memory limit, so "all controls or refuse" would
-      always refuse there. Instructions the agent follows from SKILL.md can't be sandboxed this way;
-      scripts can.
+- [x] Sandboxed runs on Linux: `airlock run` (Landlock + seccomp + rlimits, no root, no `bwrap`, no user
+      namespaces): no network, environment from an allowlist, read-only skill and toolchain, writes only
+      in a fresh work dir, no access to `~/.ssh` and the like, CPU/memory/process/file/time limits;
+      probed before every run, and a refusal naming the missing control otherwise. `bwrap` was the
+      plan, but Ubuntu 24.04 sets `kernel.apparmor_restrict_unprivileged_userns = 1`, so it often can't
+      start. Instructions the agent follows from SKILL.md can't be sandboxed this way; scripts can.
+- [ ] Sandboxed runs on macOS: `sandbox-exec` with a generated profile can enforce files and network,
+      but macOS enforces no memory limit, so "all controls or refuse" refuses there today. Options: a
+      memory watchdog, or an explicit opt-out of that one control
 
 - [ ] Local ratings ledger: "worked 24×, failed 2×" per skill and task type, no central server;
       optionally mirrored into Project Brain so the agent knows what to rent next time
