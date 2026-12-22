@@ -31,6 +31,14 @@
     or file stops airlock with an error; every change is logged in `decisions.jsonl`.
   - Changes in verdicts: community and local skills with scripts that were CLEAN or OK are now REVIEW
     until you trust their source.
+- **Reading the agent's config is no longer BLOCK.** `agent-config` was HIGH for any mention of
+  `.claude/settings.json`, hooks or MCP config in `SKILL.md`. Two plugins added to the official
+  marketplace since October were BLOCK only for checking that the file exists. A line of prose with a
+  read word and no write is now MEDIUM (REVIEW). Any write on the line keeps it HIGH: a write verb its
+  own clause doesn't negate, even in another sentence ("Then add the hook to it."), or a redirect or
+  file command aimed at the agent's config. Code blocks and scripts are unchanged. Covered by 23 probe
+  lines in the tests; on the refreshed catalogs `faq` and `maturity` went BLOCK → REVIEW, nothing else
+  moved.
 - **Decision log.** `decisions.jsonl` now also records every dock, update and vent, with commit,
   verdict, mode, expiry and whether `--force` overrode a BLOCK, and every trust and block change.
 

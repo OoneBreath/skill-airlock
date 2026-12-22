@@ -150,7 +150,10 @@ Severity depends on context, so documentation doesn't drown out real problems:
 - A file `SKILL.md` tells the agent to run (`bash scripts/data.txt`, `./setup`) is a script, whatever
   its name or extension.
 - A script that writes the agent's settings, hooks or MCP config is HIGH whatever the description
-  says; only mentions in documentation drop a level.
+  says; only mentions in documentation drop a level. A line of `SKILL.md` prose that names them only to
+  check or read them ("check whether `.claude/settings.json` exists") is MEDIUM. Any write on that line
+  keeps it HIGH, even in another sentence ("… exists. Then add the hook to it."), and so does a code
+  block.
 
 `airlock find` never echoes text aimed at the agent: a description that matches an instruction rule,
 or an invalid frontmatter name, is withheld with a pointer to `airlock inspect`.
