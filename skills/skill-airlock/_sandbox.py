@@ -1,21 +1,33 @@
 """Sandboxed runs of a skill's own scripts. Python stdlib + ctypes; no helper binaries.
 
-Linux only for now: Landlock (files), seccomp (network and syscalls that reach other processes or the
-kernel), resource limits, and an environment rebuilt from an allowlist. Every control is either
-enforced and checked by a probe before the script starts, or the script does not run. No user
-namespaces are needed, so Ubuntu's AppArmor restriction on them (24.04+) doesn't matter.
+Linux: Landlock (files), seccomp (network and syscalls that reach other processes or the kernel),
+resource limits, and an environment rebuilt from an allowlist. No user namespaces are needed, so
+Ubuntu's AppArmor restriction on them (24.04+) doesn't matter.
+macOS: Seatbelt (`sandbox-exec` with a generated profile: files, network, no child processes, signals
+only to itself), resource limits, and a memory watchdog, because macOS enforces no memory limit.
+Every control is either enforced and checked by a probe before the script starts, or the script does
+not run.
 
 What it does not cover: instructions the agent follows from SKILL.md (they are not a process), and
-on kernels before 6.12 signals to the user's other processes (Landlock can scope them only from ABI 6).
+on Linux kernels before 6.12 signals to the user's other processes (Landlock scopes them from ABI 6).
 """
 import ctypes
 import os
 import platform
-import resource
+import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
+import tempfile
+import threading
+import time
+
+try:
+    import resource
+except ImportError:          # Windows: no sandbox, but airlock itself must still load
+    resource = None
 
 # ---------- what the kernel offers ----------
 
@@ -44,6 +56,12 @@ PR_SET_NO_NEW_PRIVS, PR_GET_SECCOMP, PR_SET_SECCOMP, SECCOMP_MODE_FILTER = 38, 2
 PR_SET_CHILD_SUBREAPER = 36
 
 DEFAULT_RO = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/sys/devices/system/cpu"]
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+MAC_RO = ["/usr", "/bin", "/sbin", "/System", "/Library/Frameworks", "/Library/Developer/CommandLineTools",
+          "/opt/homebrew", "/opt/local", "/private/etc", "/private/var/db/timezone", "/private/var/db/dyld",
+          "/Applications/Xcode.app/Contents/Developer"]
+MAC_RO_FILES = ["/private/var/db/xcode_select_link"]
+WATCH_EVERY = 0.05           # seconds between memory checks on macOS
 DEV_RO, DEV_RW = ["/dev/zero", "/dev/urandom", "/dev/random"], ["/dev/null"]
 DEFAULT_LIMITS = {"cpu": 60, "wall": 300, "mem_mb": 1024, "procs": 256, "fsize_mb": 256, "nofile": 256}
 
@@ -79,12 +97,30 @@ def seccomp_available():
         return False
 
 
+def default_ro():
+    return MAC_RO if sys.platform == "darwin" else DEFAULT_RO
+
+
+def _mac_controls():
+    if not os.access(SANDBOX_EXEC, os.X_OK):
+        return [("platform", False, f"macOS without {SANDBOX_EXEC}: Seatbelt is not available")]
+    return [
+        ("files", True, "Seatbelt: read the toolchain, the skill and paths you name; write only the work dir"),
+        ("network", True, "Seatbelt: no sockets at all (TCP, UDP, Unix), no DNS"),
+        ("processes", True, "Seatbelt: no child processes (fork and spawn denied); signals only to itself"),
+        ("environment", True, "rebuilt from PATH, LANG, TERM; HOME, TMPDIR and caches inside the work dir"),
+        ("limits", True, "CPU seconds, file size, open files, wall clock; memory by a watchdog every "
+                         f"{int(WATCH_EVERY * 1000)} ms (macOS enforces no memory limit)"),
+        ("signals", True, "Seatbelt: no signals to other processes"),
+    ]
+
+
 def controls():
     """[(name, enforced, how or why not)]: what a run would enforce here, required ones first."""
-    if sys.platform != "linux":
-        why = ("macOS: not yet. sandbox-exec could enforce files and network, but macOS enforces no memory "
-               "limit" if sys.platform == "darwin" else f"{sys.platform}: not supported")
-        return [("platform", False, why)]
+    if sys.platform == "darwin":
+        return _mac_controls()
+    if sys.platform != "linux" or resource is None:
+        return [("platform", False, f"{sys.platform}: not supported (Linux and macOS are)")]
     m = machine()
     if m not in SYSCALLS:
         return [("platform", False, f"Linux on {m}: only x86_64 and aarch64 are supported")]
@@ -232,7 +268,16 @@ def user_tasks():
 
 
 def _preexec(spec):
-    abi, m, lim = landlock_abi(), machine(), spec["limits"]
+    lim = spec["limits"]
+    if sys.platform == "darwin":       # Seatbelt is applied by sandbox-exec; here only the limits
+        def pre_mac():
+            for r, v in ((resource.RLIMIT_CPU, lim["cpu"]), (resource.RLIMIT_FSIZE, lim["fsize_mb"] << 20),
+                         (resource.RLIMIT_NOFILE, lim["nofile"]), (resource.RLIMIT_CORE, 0)):
+                hard = resource.getrlimit(r)[1]
+                v = v if hard == resource.RLIM_INFINITY else min(v, hard)
+                resource.setrlimit(r, (v, v))
+        return pre_mac
+    abi, m = landlock_abi(), machine()
     nproc = user_tasks() + lim["procs"]
 
     def pre():
@@ -263,7 +308,7 @@ def spec_for(work, skill_dir, read=(), extra_ro=(), limits=None, path_dirs=()):
            "HOME": f"{work}/home", "TMPDIR": f"{work}/tmp", "XDG_CACHE_HOME": f"{work}/cache",
            "XDG_CONFIG_HOME": f"{work}/config", "PYTHONDONTWRITEBYTECODE": "1",
            "npm_config_cache": f"{work}/cache/npm"}
-    return {"ro": DEFAULT_RO + [os.path.realpath(skill_dir)] + [os.path.realpath(x) for x in extra_ro] + ro_dirs,
+    return {"ro": default_ro() + [os.path.realpath(skill_dir)] + [os.path.realpath(x) for x in extra_ro] + ro_dirs,
             "rw": [work], "ro_files": ro_files, "env": env, "cwd": work,
             "limits": dict(DEFAULT_LIMITS, **(limits or {}))}
 
@@ -300,13 +345,78 @@ def _reap(skip=()):
                 pass
 
 
+def _sb(path):
+    return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def mac_profile(spec):
+    """The Seatbelt profile for one run: deny everything, then allow reading the read-only paths, writing
+    the work dir, and the few things a process needs to start. No fork, no network, signals to itself."""
+    ro = [os.path.realpath(p) for p in spec["ro"] if os.path.exists(p)]
+    rw = [os.path.realpath(p) for p in spec["rw"]]
+    ro_files = [os.path.realpath(p) for p in DEV_RO + DEV_RW + MAC_RO_FILES + spec.get("ro_files", [])
+                if os.path.lexists(p)]
+    sub = lambda paths: " ".join(f"(subpath {_sb(p)})" for p in paths)    # noqa: E731
+    lit = lambda paths: " ".join(f"(literal {_sb(p)})" for p in paths)    # noqa: E731
+    return "\n".join([
+        "(version 1)",
+        "(deny default)",
+        "(allow file-read-metadata)",                 # stat anything: that a file exists, never what it holds
+        "(allow sysctl-read)",
+        "(allow signal (target self))",
+        "(allow process-info* (target self))",
+        '(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))',
+        f"(allow file-read* {sub(ro + rw)} {lit(ro_files)})",
+        f"(allow process-exec {sub(ro + rw)})",
+        f"(allow file-write* {sub(rw)} {lit(DEV_RW)})",
+        "",
+    ])
+
+
+class _RusageV0(ctypes.Structure):
+    _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(n, ctypes.c_uint64) for n in (
+        "user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups", "pageins", "wired_size",
+        "resident_size", "phys_footprint", "proc_start_abstime", "proc_exit_abstime")]
+
+
+def footprint(pid):
+    """macOS: a process's physical footprint in bytes (what Activity Monitor calls Memory), None if unknown."""
+    try:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        ri = _RusageV0()
+        if lib.proc_pid_rusage(ctypes.c_int(pid), ctypes.c_int(0), ctypes.byref(ri)) != 0:
+            return None
+        return int(ri.phys_footprint)
+    except (OSError, AttributeError):
+        return None
+
+
+def _watch_memory(p, limit, spec):
+    while p.poll() is None:
+        fp = footprint(p.pid)
+        if fp is not None and fp > limit:
+            spec["stopped_for"] = "memory"
+            try:
+                os.kill(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            return
+        time.sleep(WATCH_EVERY)
+
+
 def run(argv, spec, stdin=None, capture=False):
     """Run argv in the sandbox. Returns (returncode, timed_out, stdout, stderr); output is None unless captured.
     Nothing the script started outlives the call."""
     out = subprocess.PIPE if capture else None
-    if _libc().prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
-        raise RuntimeError("could not become the subreaper for the run, so its processes could outlive it")
-    before = set(_children())
+    mac = sys.platform == "darwin"
+    spec.pop("stopped_for", None)
+    if mac:
+        argv = [SANDBOX_EXEC, "-p", mac_profile(spec)] + list(argv)
+        before = set()
+    else:
+        if _libc().prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+            raise RuntimeError("could not become the subreaper for the run, so its processes could outlive it")
+        before = set(_children())
     try:
         p = subprocess.Popen(argv, cwd=spec["cwd"], env=spec["env"], preexec_fn=_preexec(spec),
                              start_new_session=True, stdin=stdin if stdin is not None else subprocess.DEVNULL,
@@ -316,6 +426,8 @@ def run(argv, spec, stdin=None, capture=False):
     except OSError as e:
         raise RuntimeError(f"could not start {argv[0]} in the sandbox ({e.strerror})") from None
     timed_out = False
+    if mac:       # no kernel memory limit on macOS; no child processes either, so one pid to watch
+        threading.Thread(target=_watch_memory, args=(p, spec["limits"]["mem_mb"] << 20, spec), daemon=True).start()
     try:
         so, se = p.communicate(timeout=spec["limits"]["wall"])
     except subprocess.TimeoutExpired:
@@ -328,7 +440,8 @@ def run(argv, spec, stdin=None, capture=False):
             pass
     if timed_out:
         p.wait()                 # killed above; reap the rest before reading, as an orphan may hold the pipes
-    _reap(skip=before)
+    if not mac:
+        _reap(skip=before)
     if timed_out:
         so, se = p.communicate()
     return p.returncode, timed_out, so, se
@@ -365,12 +478,19 @@ def must_fail(name, fn):
         bad.append(name)
     except OSError:
         pass
-secret, outside = sys.argv[1], sys.argv[2]
+secret, outside, port, unix_path, mac = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5] == "1"
 must_fail("files: read outside", lambda: open(secret).read())
 must_fail("files: write outside", lambda: open(outside, "w").write("x"))
-must_fail("network: inet socket", lambda: socket.socket(socket.AF_INET, socket.SOCK_STREAM))
-must_fail("network: unix socket", lambda: socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
-must_fail("files: /proc of another process", lambda: open("/proc/1/environ", "rb").read(1))
+must_fail("network: TCP to a listening port", lambda: socket.create_connection(("127.0.0.1", port), 2))
+must_fail("network: a listening Unix socket", lambda: socket.socket(socket.AF_UNIX).connect(unix_path))
+if mac:
+    def fork():
+        if os.fork() == 0:
+            os._exit(0)
+    must_fail("processes: fork", fork)
+    must_fail("signals: to the parent", lambda: os.kill(os.getppid(), 0))
+else:
+    must_fail("files: /proc of another process", lambda: open("/proc/1/environ", "rb").read(1))
 open("ok", "w").write("ok")
 if set(os.environ) - {"PATH", "LANG", "LC_ALL", "TERM", "HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME",
                       "PYTHONDONTWRITEBYTECODE", "npm_config_cache"}:
@@ -390,10 +510,24 @@ def selftest(spec, state_dir):
     if os.path.exists(outside):
         os.remove(outside)
     pspec = dict(spec, limits=dict(spec["limits"], wall=30), ro=spec["ro"] + toolchain_dirs(sys.executable))
+    # something to connect to, so a refused connection can't pass for a blocked one
+    tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    tcp.bind(("127.0.0.1", 0))
+    tcp.listen(1)
+    udir = tempfile.mkdtemp(prefix="al")            # short: Unix socket paths are limited to ~104 bytes
+    upath = os.path.join(udir, "s")
+    usock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    usock.bind(upath)
+    usock.listen(1)
     try:
-        rc, timed_out, so, se = run([sys.executable, "-I", "-c", PROBE, secret, outside], pspec, capture=True)
+        rc, timed_out, so, se = run([sys.executable, "-I", "-c", PROBE, secret, outside, str(tcp.getsockname()[1]),
+                                     upath, "1" if sys.platform == "darwin" else "0"], pspec, capture=True)
     except RuntimeError as e:
         return [str(e)]
+    finally:
+        tcp.close()
+        usock.close()
+        shutil.rmtree(udir, ignore_errors=True)
     held = [x for x in (so or b"").decode("utf-8", "replace").splitlines() if x.strip()]
     if rc != 0 or timed_out:
         held.append(f"probe failed to run (exit {rc}): " + (se or b"").decode("utf-8", "replace").strip()[-300:])
@@ -424,7 +558,7 @@ def interpreter_for(script, first_line):
 def toolchain_dir(binary):
     """The directory tree an interpreter outside the system dirs needs read access to (its prefix)."""
     real = os.path.realpath(binary)
-    if any(real == d or real.startswith(d + "/") for d in DEFAULT_RO):
+    if any(real == d or real.startswith(d + "/") for d in default_ro()):
         return None
     bindir = os.path.dirname(real)
     return os.path.dirname(bindir) if os.path.basename(bindir) == "bin" else bindir
@@ -437,7 +571,7 @@ def toolchain_dirs(binary):
     out = []
     for path in (os.path.abspath(binary), os.path.realpath(binary)):
         bindir = os.path.dirname(path)
-        if any(path == d or path.startswith(d + "/") for d in DEFAULT_RO):
+        if any(path == d or path.startswith(d + "/") for d in default_ro()):
             continue
         prefix = os.path.realpath(os.path.dirname(bindir) if os.path.basename(bindir) == "bin" else bindir)
         if prefix not in out:
