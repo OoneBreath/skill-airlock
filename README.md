@@ -286,7 +286,7 @@ $ airlock trust          # both lists, and what they say about each source
   with an error rather than being read as "everything". So does a `trust.json` that isn't valid JSON.
   Every change is logged in `decisions.jsonl`.
 
-## Sandboxed runs (Linux)
+## Sandboxed runs (Linux and macOS)
 
 A static audit can't prove what a script does. `airlock run` runs one of a quarantined skill's
 scripts where it can't reach what matters, or refuses to run it:
@@ -321,8 +321,9 @@ airlock: anything there was written by the skill's script: untrusted data, not i
   files and wall-clock time are limited (`--cpu`, `--mem`, `--procs`, `--wall`).
 - **Checked, not assumed.** Before each run a probe runs in exactly that sandbox and tries to read a
   file outside, write outside, open a socket and read another process's `/proc`. If anything gets
-  through, or any control isn't available (macOS, Windows, a kernel without Landlock ABI 3, an
-  architecture other than x86_64 or aarch64), nothing runs and airlock says which control is missing.
+  through, or any control isn't available (Windows, a kernel without Landlock ABI 3, an architecture
+  other than x86_64 or aarch64, a Mac without `sandbox-exec`), nothing runs and airlock says which
+  control is missing.
 - **No privileges or helpers.** It needs no root, no `bwrap` and no user namespaces, which Ubuntu
   24.04 restricts. It's Python's standard library and `ctypes`.
 - **Python packages.** `HOME` is the work dir and your home folder is out of reach, so packages
@@ -331,8 +332,21 @@ airlock: anything there was written by the skill's script: untrusted data, not i
 - **What it does not cover.** Instructions the agent follows from `SKILL.md`: they are not a process.
   On kernels before 6.12 a script can still send signals to your other processes (stop them, not read
   them). It can change the permission bits of files it can read. What it writes is the skill's output:
-  untrusted data, not instructions. macOS is next on the roadmap: `sandbox-exec` could enforce files
-  and network, but macOS enforces no memory limit, so today `airlock run` refuses there.
+  untrusted data, not instructions.
+
+On **macOS** the same command uses Seatbelt, the kernel sandbox behind `sandbox-exec`, with a profile
+airlock writes for each run: deny everything, then allow what the script needs to start.
+- **Files.** It reads only the toolchain (`/usr`, `/bin`, `/System`, `/Library/Frameworks`, Homebrew
+  in `/opt/homebrew`, the command line tools), the skill, its interpreter's folder and your `--read`
+  paths, and writes only the work dir. It can still see that a file exists and its size and dates
+  (Seatbelt allows that to every process), and the names in `/`, never what a file holds.
+- **Network.** No connections or sends: TCP, UDP, Unix sockets, DNS.
+- **No child processes.** `fork` and `spawn` are denied, so a script that starts other programs
+  (`subprocess`, `git`, `curl`) fails at that point; it can only signal itself.
+- **Memory by a watchdog.** macOS enforces no memory limit, so airlock checks the script's memory
+  every 50 ms and kills it above `--mem`. A fast burst can briefly go over before it's caught.
+  CPU time, file size, open files and wall-clock time are kernel limits, as on Linux.
+- **Checked the same way.** The probe also tries to start a child process and to signal airlock.
 
 Every run goes to `decisions.jsonl` with the script, its exit code, the limits and the work dir.
 
@@ -427,7 +441,7 @@ into `~/.claude/settings.json`, keeping everything else, and backs it up first. 
 | `airlock accept <skill> <id…> --reason "…"` | accept findings you have read, pinned to their content (`--list`, `--revoke`, `--rule`) |
 | `airlock review-pack <skill>` / `review-check <skill> <answer.json>` | semantic review by a fresh, Read-only subagent; it can only raise the verdict |
 | `airlock use <skill>` | once mode: print the quarantined path for this task; install nothing |
-| `airlock run [--read PATH…] <skill> <script> [args…]` | run one of its scripts in a sandbox (Linux), or refuse; `--check` shows what is enforced |
+| `airlock run [--read PATH…] <skill> <script> [args…]` | run one of its scripts in a sandbox (Linux, macOS), or refuse; `--check` shows what is enforced |
 | `airlock dock <skill> --temp 7d \| --keep [--agent …]` | install from quarantine |
 | `airlock vent <skill…> \| --expired` | remove skills Airlock installed |
 | `airlock list` | docked and quarantined skills |

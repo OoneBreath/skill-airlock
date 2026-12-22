@@ -106,7 +106,7 @@ def _mac_controls():
         return [("platform", False, f"macOS without {SANDBOX_EXEC}: Seatbelt is not available")]
     return [
         ("files", True, "Seatbelt: read the toolchain, the skill and paths you name; write only the work dir"),
-        ("network", True, "Seatbelt: no sockets at all (TCP, UDP, Unix), no DNS"),
+        ("network", True, "Seatbelt: no connections or sends (TCP, UDP, Unix), no DNS"),
         ("processes", True, "Seatbelt: no child processes (fork and spawn denied); signals only to itself"),
         ("environment", True, "rebuilt from PATH, LANG, TERM; HOME, TMPDIR and caches inside the work dir"),
         ("limits", True, "CPU seconds, file size, open files, wall clock; memory by a watchdog every "
