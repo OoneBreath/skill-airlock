@@ -25,9 +25,6 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Sandbox controls on this runner
         run: python3 skills/skill-airlock/airlock run --check || true
-      - name: Seatbelt debug (temporary)
-        if: runner.os == 'macOS'
-        run: python3 tests/mac_debug.py || true
       - name: Unit tests (stdlib only, no dependencies)
         run: python3 -m unittest discover -s tests -v
         env:
