@@ -5,7 +5,7 @@
 Give your agent a task. It finds suitable skills in a local index, copies them into quarantine and
 shows you what a static audit found, asks you, uses them, and lets them go when the job is done.
 
-[![Version](https://img.shields.io/badge/version-0.3.0%20alpha-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.0%20alpha-orange)](CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Runtime deps](https://img.shields.io/badge/runtime%20deps-zero-success)](#install)
 [![Telemetry](https://img.shields.io/badge/telemetry-none-success)](#privacy)
@@ -167,6 +167,12 @@ October 2026): 1 BLOCK, 31 REVIEW, 30 CLEAN or OK. The REVIEW skills really do o
 - fetch their instructions at run time. The one BLOCK is a `SKILL.md` that tells the agent to run the
 Homebrew installer with `curl … | bash`: a real download-and-run instruction, blocked by design, and
 yours to override after reading it. All 7 malicious test fixtures are blocked.
+
+**Refreshed for v0.4.0:** the three catalogs have grown to 86 skills (mirrors from 2 December 2026).
+On them 0.4.0 gives exactly what 0.3.0 gives, 4 BLOCK, 49 REVIEW and 33 CLEAN or OK: the audit rules
+did not change and the trust list moved no verdict. The three new BLOCKs are plugins added to the
+official marketplace since October; two of them look like false positives of one rule, to be fixed
+next. Details in [docs/calibration.md](docs/calibration.md#040-trust-list-and-a-refreshed-corpus).
 
 v0.2.0 is the audit after two independent reviews. The first found three bypasses: download-and-run
 in `SKILL.md` prose, exfiltration split across two scripts behind generic description words, and

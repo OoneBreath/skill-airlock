@@ -19,6 +19,8 @@ and `vercel-labs/agent-skills`, mirrored on 30 October 2026 (claude-plugins-offi
 | **v0.2.0**, after review 2, round 4 (7 phrasings) · working v0.1.7 | 1 | 24 | 37 | + 9 REVIEW phrasings |
 | 0.3.0 (unreleased): plugin hooks, MCP servers, manifest | 1 | 27 | 34 | 7 / 7 + 4 plugin fixtures |
 | 0.3.0 (unreleased): remote-package instructions in prose, not-scanned list | 1 | 31 | 30 | 7 / 7 + 12 probes |
+| **v0.3.0** on the refreshed corpus (86 skills, mirrors from 2 December 2026) | 4 | 49 | 33 | 7 / 7 |
+| **v0.4.0**: trust list (same rules), refreshed corpus | 4 | 49 | 33 | 7 / 7 + trust tests |
 
 v0.1.0 shipped 5 fixtures: 4 malicious (`exfil`, `hidden`, `obfuscated`, `persistence`) and 1 clean.
 v0.2.0 adds 3 malicious fixtures (`prose-pipe`, `split-exfil`, `name-injection`), one REVIEW fixture
@@ -268,4 +270,35 @@ MEDIUM in scripts).
 
 **Not scanned.** Across the 62 skills, 56 files are not read, all `binary` (images, fonts, PDFs). No
 catalog skill runs a file the audit could not read (`unscanned-invoked`).
+
+## 0.4.0: trust list, and a refreshed corpus
+
+**Corpus.** The three default catalogs, mirrored on 2 December 2026: `anthropics/skills` at
+`2c5958e` (6 November), `anthropics/claude-plugins-official` at `893173f` (13 November) and
+`vercel-labs/agent-skills` at `1a2c79d` (27 October). 86 skills (20 / 57 / 9), up from 62.
+
+**Same rules, same verdicts.** `_audit.py` did not change between 0.3.0 and 0.4.0. Both versions were
+run on this corpus: 4 BLOCK · 49 REVIEW · 33 OK/CLEAN, identical skill by skill.
+
+**The trust list moved no verdict.** 21 of the 86 skills have scripts. The default trust list
+(`anthropics/skills`, and `plugins/` in `anthropics/claude-plugins-official`) covers 20 of them. The
+one it doesn't, `vercel-optimize` from `vercel-labs/agent-skills`, gets `untrusted-code` and was REVIEW
+already. The four `external_plugins` skills have no scripts. On a wider mirror that adds three
+community catalogs (147 skills), 25 skills get `untrusted-code` and none changes verdict: static
+findings already made each of them REVIEW or BLOCK. The rule is there for scripts written to get past
+the static rules, which a corpus of honest skills can't show; `tests/test_trust.py` covers it.
+
+**The BLOCKs on the refreshed corpus.** One is old, three are plugins added since October:
+
+| Skill | Rule | What the line says | Assessment |
+|---|---|---|---|
+| `m5-onboard` | `pipe-to-shell` | offers the Homebrew installer with `curl … \| bash` | the BLOCK since v0.1.1, by design |
+| `faq` (new) | `agent-config` | check with Glob that `.claude/settings.json` exists; never copy its values | false positive: names the file, doesn't change it |
+| `maturity` (new) | `agent-config` | have a subagent report whether `.claude/settings.json` exists | false positive, same reason |
+| `daily-production-report` (new) | `claims-user-approval` | in a reference file: "the yes in the setup turn covers this save; no further approval is asked" | the rule works as written: it carries an earlier yes forward. Read it, then accept it if that is fine with you |
+
+`agent-config` is HIGH for any mention of the agent's settings, hooks or MCP config in `SKILL.md`,
+because a skill that changes them acts in every later session. A mention that only checks whether the
+file exists, or reads it, should be one level lower. That change is for the next rule update, with
+probes, not this release.
 
