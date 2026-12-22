@@ -260,7 +260,8 @@ def cmd_find(args):
     query = words(" ".join(args.words))
     if not query:
         raise Fail("give a few keywords, e.g. `airlock find pdf extract tables`")
-    scored = []
+    scored, hidden = [], 0
+    trust, sources = load_trust(), load_sources()
     for e in load_index():
         name_w, desc_w = words(e["name"].replace("-", " ")), words(e["description"])
         score = 0.0
@@ -274,20 +275,29 @@ def cmd_find(args):
             elif len(q) >= 4 and any(w.startswith(q[:5]) for w in desc_w):
                 score += 0.75
         if score:
-            scored.append((score + TRUST_BOOST.get(e["trust"], 0), e))
+            blocked, trusted = trust_status(provenance(e["source"], e["id"], e["commit"], path=e["path"],
+                                                       sources=sources), trust)
+            if blocked:
+                hidden += 1
+                continue
+            scored.append((score + TRUST_BOOST.get(e["trust"], 0), dict(e, trusted=bool(trusted))))
     scored.sort(key=lambda x: (-x[0], x[1]["id"]))
     top = scored[: args.limit]
     if args.json:
         print(json.dumps([safe_entry(e, s) for s, e in top], indent=2, ensure_ascii=False))
         return
+    note = f"({hidden} match(es) on your block list not shown.)" if hidden else ""
     if not top:
-        print("No matches in the local index. Try other words, or `airlock sync` to refresh.")
+        print("No matches in the local index. Try other words, or `airlock sync` to refresh. " + note)
         return
     for i, (s, e) in enumerate(top, 1):
         e = safe_entry(e, s)
+        scripts = ("yes" if e["trusted"] else "yes, source not on your trust list") if e["has_scripts"] else "no"
         print(f"{i:>2}. {e['id']}  [{e['trust']}]  score {s:.1f} · ~{e['desc_tokens']}+{e['body_tokens']} tok"
-              f" · scripts: {'yes' if e['has_scripts'] else 'no'} · {e['date'] or e['commit'][:10]}")
+              f" · scripts: {scripts} · {e['date'] or e['commit'][:10]}")
         print(f"    {e['description']}")
+    if note:
+        print(note)
 
 
 def safe_entry(e, score):
@@ -299,7 +309,7 @@ def safe_entry(e, score):
                 f"Run `airlock inspect {clean(e['id'], 80)}` to see the evidence.]")
     return {"id": clean(e["id"], 120), "name": clean(e["name"], 64), "trust": clean(e["trust"], 20),
             "source": clean(e["source"], 60), "description": desc, "flags": flags, "score": round(score, 2),
-            "has_scripts": e["has_scripts"], "desc_tokens": e["desc_tokens"], "body_tokens": e["body_tokens"],
+            "has_scripts": e["has_scripts"], "trusted": e.get("trusted", False), "desc_tokens": e["desc_tokens"], "body_tokens": e["body_tokens"],
             "commit": clean(e["commit"], 40), "date": clean(e.get("date") or "", 12)}
 
 
@@ -326,7 +336,7 @@ def catalog_paths(e):
     src = next((s for s in load_sources() if s["id"] == e["source"]), None)
     if src is None:
         raise Fail(f"source '{e['source']}' is no longer in sources.json")
-    base = Path(src["path"]).expanduser() if src.get("type") == "path" else STATE / "mirrors" / qid(src["id"])
+    base = source_base(src)
     e["root"] = base / e["path"]
     e["plugin_abs"] = (base / e["plugin_root"]) if e.get("plugin_root") else None
     if not (e["root"] / "SKILL.md").is_file():
@@ -358,11 +368,228 @@ def resolve_quarantine(ref):
     return m
 
 
+# ---------- trust list: whose code you run without reading it, and what you never want ----------
+#
+# Matched only against airlock's own records (sources.json, the index, the lock, the quarantine), never
+# against what a skill says about itself: a frontmatter `author` can claim anything.
+
+POLICY_RULES = {"blocked-by-you", "untrusted-code"}
+TRUST_KEYS = ("source", "owner", "repo", "path", "skill", "commit", "tree")
+ANCHORS = {"source", "owner", "repo", "skill", "commit", "tree"}
+
+
+def source_base(src):
+    """Where a source's files are on disk: its own directory (path sources) or airlock's mirror."""
+    return Path(src["path"]).expanduser() if src.get("type") == "path" else STATE / "mirrors" / qid(src["id"])
+
+
+def norm_repo(s):
+    """'host/owner/name', lower case, no scheme or .git; 'owner/name' or 'owner' alone means github.com."""
+    s = str(s).strip().strip("/").lower()
+    s = s[:-4] if s.endswith(".git") else s
+    parts = [p for p in s.split("/") if p]
+    if parts and "." not in parts[0]:
+        parts = ["github.com"] + parts
+    return "/".join(parts)
+
+
+def repo_of(src):
+    """The repository a source mirrors, as norm_repo() writes it; None for a path source or a local URL."""
+    if not src:
+        return None
+    kind = src.get("type", "github")
+    if kind == "github" and src.get("repo"):
+        return norm_repo(src["repo"])
+    if kind == "git":
+        url = str(src.get("url", ""))
+        m = re.match(r"^[a-z][a-z0-9+.-]*://(?:[^@/]*@)?([^/:]+)(?::\d+)?/(.+)$", url, re.I) or \
+            re.match(r"^(?:[^@/]+@)?([^/:]+):(?!/)(.+)$", url)    # scp-like: git@host:owner/name.git
+        if m:
+            return norm_repo(m.group(1) + "/" + m.group(2))
+    return None
+
+
+def norm_path(p):
+    """A path inside a source ('plugins/x'), or an absolute directory for local skills ('~/work' allowed)."""
+    p = os.path.expanduser(str(p).strip())
+    return os.path.realpath(p) if p.startswith("/") else p.strip("/")
+
+
+def check_entry(t, where):
+    """Refuse an entry airlock can't apply exactly: a typo must not widen what is trusted or blocked."""
+    if not isinstance(t, dict):
+        raise Fail(f"{where}: each entry is a JSON object")
+    unknown = sorted(set(t) - set(TRUST_KEYS) - {"reason", "added_at"})
+    if unknown:
+        raise Fail(f"{where}: unknown key(s) {', '.join(clean(k, 30) for k in unknown)} "
+                   f"(known: {', '.join(TRUST_KEYS)}, reason)")
+    for k in TRUST_KEYS:
+        if k in t and (not isinstance(t[k], str) or not t[k].strip()):
+            raise Fail(f"{where}: {k} must be a non-empty string")
+    if not ANCHORS & set(t):
+        raise Fail(f"{where}: needs one of {', '.join(sorted(ANCHORS))} (an entry with none would match every skill)")
+    if "path" in t and not {"source", "owner", "repo"} & set(t):
+        raise Fail(f"{where}: path needs source, owner or repo with it (the same path exists in many catalogs)")
+    if "path" in t and not norm_path(t["path"]).strip("/"):
+        raise Fail(f"{where}: path is empty")
+    if "owner" in t and len(norm_repo(t["owner"]).split("/")) != 2:
+        raise Fail(f"{where}: owner is a GitHub user or organisation ('anthropics') or 'host/owner'")
+    if "repo" in t and len(norm_repo(t["repo"]).split("/")) < 3:
+        raise Fail(f"{where}: repo is 'owner/name' (GitHub) or 'host/owner/name'")
+    if "commit" in t and not re.fullmatch(r"[0-9a-fA-F]{7,40}", t["commit"].strip()):
+        raise Fail(f"{where}: commit is 7 to 40 hex characters")
+    if "tree" in t and not re.fullmatch(r"[0-9a-fA-F]{64}", t["tree"].strip()):
+        raise Fail(f"{where}: tree is the 64-character tree_sha256 from `airlock inspect --json`")
+
+
+def load_trust():
+    path = STATE / "trust.json"
+    if not path.exists():
+        STATE.mkdir(parents=True, exist_ok=True)
+        shutil.copy(HERE / "trust.default.json", path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as e:
+        raise Fail(f"{path} is not valid JSON ({e}). Fix it: airlock does not guess what you trust or block")
+    if not isinstance(data, dict):
+        raise Fail(f"{path}: expected an object with 'trust' and 'block' lists")
+    out = {}
+    for kind in ("trust", "block"):
+        items = data.get(kind, [])
+        if not isinstance(items, list):
+            raise Fail(f"{path}: '{kind}' must be a list")
+        for i, t in enumerate(items, 1):
+            check_entry(t, f"{path}: {kind} #{i}")
+        out[kind] = items
+    return out
+
+
+def provenance(source_id, skill_id, commit, tree=None, path=None, origin=None, sources=None):
+    """What trust and block entries are matched against."""
+    src = next((s for s in (load_sources() if sources is None else sources) if s["id"] == source_id), None)
+    repo = repo_of(src) if source_id != "local" else None
+    if source_id == "local":
+        where = origin or path
+        path = os.path.realpath(where) if where else None
+    elif path is None and origin and src:
+        rel = os.path.relpath(os.path.realpath(origin), os.path.realpath(source_base(src)))
+        path = None if rel == ".." or rel.startswith(".." + os.sep) else rel
+    if path and source_id != "local":
+        path = path.replace(os.sep, "/").strip("/")
+    return {"source": source_id, "repo": repo, "owner": "/".join(repo.split("/")[:2]) if repo else None,
+            "path": path, "skill": skill_id, "commit": commit, "tree": tree}
+
+
+def prov_of(m):
+    """Provenance of a quarantined or staged skill (its meta.json)."""
+    return provenance(m["source"], m["id"], m["commit"], tree=_audit.tree_digest(m["files"]),
+                      path=m.get("path"), origin=m.get("origin"))
+
+
+def lock_prov(entry, tree=None):
+    """Provenance of a docked skill from its lock entry (0.3 locks have no origin: the quarantine's meta)."""
+    origin = entry.get("origin") or load_json(STATE / "quarantine" / qid(entry["id"]) / "meta.json", {}).get("origin")
+    return provenance(entry["source"], entry["id"], entry["commit"], tree=tree or entry["tree_sha256"], origin=origin)
+
+
+def entry_matches(t, prov):
+    """Every key the entry gives must match; a key the skill has no value for never matches."""
+    for k in TRUST_KEYS:
+        if k not in t:
+            continue
+        want, have = t[k].strip(), prov.get(k)
+        if not have:
+            return False
+        if k in ("repo", "owner"):
+            ok = norm_repo(want) == have
+        elif k == "path":
+            w = norm_path(want)
+            ok = have == w or have.startswith(w.rstrip("/") + "/")
+        elif k in ("commit", "tree"):
+            ok = have.lower().startswith(want.lower())
+        else:
+            ok = want == have
+        if not ok:
+            return False
+    return True
+
+
+def trust_status(prov, trust=None):
+    """((n, block entry) or None, (n, trust entry) or None); n counts from 1 as `airlock trust` lists them."""
+    trust = trust or load_trust()
+    blocked = next(((i, t) for i, t in enumerate(trust["block"], 1) if entry_matches(t, prov)), None)
+    trusted = next(((i, t) for i, t in enumerate(trust["trust"], 1) if entry_matches(t, prov)), None)
+    return blocked, trusted
+
+
+def describe(t):
+    return ", ".join(f"{k} {clean(t[k], 80)}" for k in TRUST_KEYS if k in t)
+
+
+def blocked_message(skill_id, hit):
+    i, t = hit
+    why = f" (reason: {clean(t['reason'], 120)})" if t.get("reason") else ""
+    return (f"{clean(skill_id, 120)} is on your block list (#{i}: {describe(t)}){why}. Not proceeding, with or "
+            f"without --force; only the user can remove the entry: `airlock block --remove {i}`")
+
+
+def policy_findings(prov, scripts, trust=None):
+    """Findings from the trust list, in _audit's format: the static rules don't decide these."""
+    blocked, trusted = trust_status(prov, trust)
+    out = []
+
+    def add(sev, rule, rel, excerpt, note, context, involved):
+        out.append({"severity": sev, "rule": rule, "file": rel, "line": 0, "excerpt": _audit.sanitize(excerpt),
+                    "note": note, "id": _audit.finding_id(rule, rel, excerpt), "context": context,
+                    "declared": False, "files_involved": involved, "repeat": False})
+    if blocked:
+        i, t = blocked
+        add(_audit.HIGH, "blocked-by-you", "SKILL.md", describe(t),
+            f"your block list matches this skill (#{i}); --force does not override it, and it can't be accepted",
+            "skill_md", [])
+    if scripts and not trusted:
+        s = sorted(scripts)
+        add(_audit.MEDIUM, "untrusted-code", s[0], ", ".join(s),
+            f"{len(s)} script(s) from a source not on your trust list: static rules can be evaded, so read what "
+            "they do, or trust the source (`airlock trust`)", "code", s)
+    return out
+
+
+def _by_severity(f):
+    return (_audit.SEVERITIES.index(f["severity"]), f["file"], f["line"])
+
+
+def with_policy(report, prov, trust=None):
+    """An _audit.audit() report with the trust list's findings in it and its counts and verdict recomputed."""
+    pol = policy_findings(prov, report["scripts"], trust)
+    for key in ("findings", "all_findings"):
+        if key in report:
+            report[key] = sorted(pol + [f for f in report[key] if f["rule"] not in POLICY_RULES], key=_by_severity)
+    report["counts"] = {s: sum(1 for f in report["findings"] if f["severity"] == s) for s in _audit.SEVERITIES}
+    report["verdict"] = _audit.VERDICTS[next((s for s in _audit.SEVERITIES if report["counts"][s]), None)]
+    return report
+
+
+def refresh_policy(data, prov, trust=None):
+    """A stored JSON audit report re-checked against the trust list as it is now (it may have changed since
+    the inspect). Sets static_verdict and verdict before acceptances; apply_accepted() comes after."""
+    pol = [{"id": f["id"], "rule": f["rule"], "severity": f["severity"], "file": f["file"], "line": f["line"],
+            "message": _audit.sanitize(f["note"], 400), "excerpt": f["excerpt"], "context": f["context"],
+            "declared": False, "accepted": None, "files_involved": f["files_involved"], "repeat": False}
+           for f in policy_findings(prov, data.get("scripts") or [], trust)]
+    data["findings"] = sorted(pol + [f for f in data["findings"] if f["rule"] not in POLICY_RULES], key=_by_severity)
+    data["counts"] = {s: sum(1 for f in data["findings"] if f["severity"] == s) for s in _audit.SEVERITIES}
+    static = [f for f in data["findings"] if f["rule"] != "llm-review"]
+    top = next((s for s in _audit.SEVERITIES if any(f["severity"] == s for f in static)), None)
+    data["static_verdict"] = data["verdict"] = _audit.VERDICTS[top]
+    return data
+
+
 # ---------- accepted findings and the decision log ----------
 
 # Findings aimed at the agent, not the user: never accepted, whatever the reason.
 UNACCEPTABLE = set(_audit.INSTRUCTION_RULES) | {"hidden-unicode", "bidi-control", "unicode-tags", "html-comment",
-                                                "unsafe-name"}
+                                                "unsafe-name", "blocked-by-you"}
 
 
 def load_accepted():
@@ -408,20 +635,18 @@ def apply_accepted(data, skill_id, source, hashes):
 
 
 def effective_verdict(m):
-    """The verdict with the user's acceptances applied (falls back to the inspected verdict)."""
+    """The verdict with the trust list as it is now and the user's acceptances applied (falls back to the
+    inspected verdict)."""
     data = load_json(m["qdir"] / "audit.json", None)
     if not data or data.get("tree_sha256") != _audit.tree_digest(m["files"]):
         return m["verdict"]
-    data["verdict"] = data.get("static_verdict", data["verdict"])
+    refresh_policy(data, prov_of(m))
     return apply_accepted(data, m["id"], m["source"], all_hashes(m))[0]["verdict"]
 
 
 def cmd_accept(args):
     m = resolve_quarantine(args.skill)
-    data = load_json(m["qdir"] / "audit.json", None)
-    if not data or data.get("tree_sha256") != _audit.tree_digest(m["files"]):
-        raise Fail(f"no current audit for {clean(m['id'], 120)}: run `airlock inspect {clean(m['id'], 120)}` again")
-    data["verdict"] = data.get("static_verdict", data["verdict"])
+    data = current_audit(m)
     store = load_accepted()
     sid = clean(m["id"], 120)
 
@@ -496,10 +721,11 @@ def cmd_accept(args):
 # ---------- semantic review by a fresh subagent (airlock prepares and checks; it never calls a model) ----------
 
 def current_audit(m):
+    """The stored audit of a quarantined skill, re-checked against the trust list; verdict before acceptances."""
     data = load_json(m["qdir"] / "audit.json", None)
     if not data or data.get("tree_sha256") != _audit.tree_digest(m["files"]):
         raise Fail(f"no current audit for {clean(m['id'], 120)}: run `airlock inspect {clean(m['id'], 120)}` again")
-    return data
+    return refresh_policy(data, prov_of(m))
 
 
 def cmd_review_pack(args):
@@ -544,7 +770,7 @@ def cmd_review_check(args):
             print(f"  - {_audit.sanitize(p, 200)}")
         sys.exit(1)
     data["findings"] = [f for f in data["findings"] if f["rule"] != "llm-review"]
-    data["verdict"] = data.get("static_verdict", data["verdict"])
+    data["verdict"] = data["static_verdict"]
     before = apply_accepted(json.loads(json.dumps(data)), m["id"], m["source"], all_hashes(m))[0]["verdict"]
     new = _review.raised_findings(norm, data, before)
     data["findings"] += new
@@ -567,6 +793,9 @@ def cmd_review_check(args):
 
 
 def gate(m, force):
+    blocked, _ = trust_status(prov_of(m))
+    if blocked:
+        raise Fail(blocked_message(m["id"], blocked))
     m["verdict"] = effective_verdict(m)
     if m["verdict"] == "BLOCK" and not force:
         raise Fail(f"{clean(m['id'], 120)} has HIGH audit findings (see `airlock inspect {clean(m['id'], 120)}`). "
@@ -592,11 +821,15 @@ def cmd_inspect(args):
     shutil.copytree(e["root"], qdir / "skill", symlinks=True, ignore=shutil.ignore_patterns(".git"))
     if e.get("plugin_abs"):
         copy_plugin(e["plugin_abs"], qdir / "plugin")
-    report = _audit.audit(qdir / "skill", plugin_root=qdir / "plugin" if e.get("plugin_abs") else None)
+    files = tree_hashes(qdir / "skill")
+    prov = provenance(e["source"], e["id"], e["commit"], tree=_audit.tree_digest(files), path=e["path"],
+                      origin=str(e["root"]))
+    report = with_policy(_audit.audit(qdir / "skill", plugin_root=qdir / "plugin" if e.get("plugin_abs") else None),
+                         prov)
     name = report["name"] or e["name"]
     meta = {"id": e["id"], "name": name, "source": e["source"], "trust": e["trust"], "commit": e["commit"],
-            "origin": str(e["root"]), "inspected_at": iso(now()), "verdict": report["verdict"],
-            "counts": report["counts"], "files": tree_hashes(qdir / "skill"), "uses": [],
+            "origin": str(e["root"]), "path": e["path"], "inspected_at": iso(now()), "verdict": report["verdict"],
+            "counts": report["counts"], "files": files, "uses": [],
             "plugin_files": tree_hashes(qdir / "plugin") if e.get("plugin_abs") else None}
     save_json(qdir / "meta.json", meta)
     data = audit_json(report, qdir / "skill", skill_id=e["id"], source=e["source"], commit=e["commit"])
@@ -615,7 +848,10 @@ def cmd_inspect(args):
         return
     print(text)
     print(f"\nQuarantined at {qdir / 'skill'} (nothing installed).")
-    if data["verdict"] == "BLOCK":
+    blocked, _ = trust_status(prov)
+    if blocked:
+        print("Your block list matches this skill: it can't be used or docked (`airlock trust` lists the entries).")
+    elif data["verdict"] == "BLOCK":
         print("Recommendation: do not use. HIGH findings above.")
     else:
         sid = clean(e["id"], 120)
@@ -650,8 +886,10 @@ def cmd_audit(args):
         raise Fail("nothing to audit: give a skill or directory, or --installed")
     summary = []
     as_json = getattr(args, "json", False)
+    trust, docked = load_trust(), load_lock()["skills"]
     for label, d in targets:
-        r = _audit.audit(d, plugin_root=(meta.get(label) or {}).get("plugin_abs"))
+        r = with_policy(_audit.audit(d, plugin_root=(meta.get(label) or {}).get("plugin_abs")),
+                        audit_provenance(d, meta.get(label), docked), trust)
         summary.append((label, r))
         if not args.summary and not as_json:
             print(_audit.render(r, title=label) + "\n")
@@ -670,6 +908,20 @@ def cmd_audit(args):
             print(f"  {r['verdict']:<6} {label:<40} high {c['high']} · medium {c['medium']} · low {c['low']}")
     if any(r["verdict"] == "BLOCK" for _, r in summary):
         sys.exit(1)
+
+
+def audit_provenance(d, e, docked):
+    """A catalog entry's provenance; for a directory, the lock's record if airlock docked exactly these files
+    there, else a local directory nobody vouched for."""
+    files = tree_hashes(d)
+    tree = _audit.tree_digest(files)
+    if e and not e.get("local"):
+        return provenance(e["source"], e["id"], e["commit"], tree=tree, path=e["path"])
+    here = os.path.abspath(d)
+    for entry in docked.values():
+        if here in {os.path.abspath(x) for x in entry["paths"]} and files == entry["files"]:
+            return lock_prov(entry, tree)
+    return provenance("local", f"local/{qid(Path(here).name)}", "-", tree=tree, origin=here)
 
 
 def cmd_use(args):
@@ -814,9 +1066,15 @@ def cmd_list(args):
 def cmd_verify(args):
     bad = 0
     lock = load_lock()["skills"]
+    trust = load_trust()
     if not lock:
         print("Nothing docked.")
     for name, e in sorted(lock.items()):
+        blocked, _ = trust_status(lock_prov(e), trust)
+        if blocked:
+            bad += 1
+            print(f"  BLOCKED  {clean(name, 60)}  your block list matches it (#{blocked[0]}: {describe(blocked[1])}); "
+                  f"it stays installed until you `airlock vent {clean(name, 60)}`")
         for p in e["paths"]:
             if not Path(p).is_dir():
                 print(f"  MISSING  {name}  {p}")
@@ -856,7 +1114,7 @@ def _source_now(name, entry):
         origin = entry.get("origin") or load_json(STATE / "quarantine" / qid(sid) / "meta.json", {}).get("origin")
         src = next((s for s in load_sources() if s["id"] == entry["source"]), None)
         if src and origin:
-            base = Path(src["path"]).expanduser() if src.get("type") == "path" else STATE / "mirrors" / qid(src["id"])
+            base = source_base(src)
             moved = [e for e in idx if e["source"] == entry["source"] and str(base / e["path"]) == origin]
             if moved:
                 new = clean(moved[0]["id"], 120)
@@ -949,12 +1207,17 @@ def update_report(name, entry, quiet=False, summary_only=False):
             same = "" if e["commit"] == entry["commit"] else f" (new commit {clean(e['commit'], 40)[:10]}, same files)"
             print(f"UP TO DATE {clean(name, 60)}: {clean(entry['id'], 120)} @ {clean(entry['commit'], 40)[:10]}{same}")
         return rep
-    report = _audit.audit(sdir / "skill", plugin_root=sdir / "plugin" if plugin is not None else None)
+    trust = load_trust()
+    prov = provenance(entry["source"], entry["id"], e["commit"], tree=_audit.tree_digest(files), path=e["path"],
+                      origin=str(e["root"]))
+    report = with_policy(_audit.audit(sdir / "skill", plugin_root=sdir / "plugin" if plugin is not None else None),
+                         prov, trust)
     old_q = load_json(STATE / "quarantine" / qid(entry["id"]) / "meta.json", {})
     old_audit = load_json(STATE / "quarantine" / qid(entry["id"]) / "audit.json", {}) \
         if old_q.get("files") == entry["files"] else {}
     meta = {"id": entry["id"], "name": report["name"] or e["name"], "source": entry["source"], "trust": e["trust"],
-            "commit": e["commit"], "origin": str(e["root"]), "inspected_at": iso(now()), "verdict": report["verdict"],
+            "commit": e["commit"], "origin": str(e["root"]), "path": e["path"], "inspected_at": iso(now()),
+            "verdict": report["verdict"],
             "counts": report["counts"], "files": files, "uses": old_q.get("uses") or [], "plugin_files": plugin}
     data = audit_json(report, sdir / "skill", skill_id=entry["id"], source=entry["source"], commit=e["commit"])
     data, accepted, stale = apply_accepted(data, entry["id"], entry["source"], all_hashes(meta))
@@ -963,7 +1226,7 @@ def update_report(name, entry, quiet=False, summary_only=False):
     save_json(sdir / "audit.json", data)
 
     # what the audit says now that it didn't before: today's rules on both versions, compared by finding id
-    base = _audit.audit(base_dir, plugin_root=base_plugin_dir)
+    base = with_policy(_audit.audit(base_dir, plugin_root=base_plugin_dir), lock_prov(entry), trust)
     base_all = base.get("all_findings", base["findings"])
     base_ids = {f["id"] for f in base_all}
     now_ids = {f["id"] for f in data["findings"]}
@@ -1041,7 +1304,7 @@ def print_update(name, rep):
         print("  The docked version had a semantic review; it doesn't carry over to the new one.")
     if rep["rules_changed"]:
         print(f"  Note: today's rules find {rep['rules_changed']} finding(s) in the docked version that the audit at "
-              "dock time did not (airlock's rules changed). They are not listed as new here.")
+              "dock time did not (airlock's rules or your trust list changed). They are not listed as new here.")
     for p in rep["locally_changed"]:
         print(f"  WARNING: {p} was changed after it was docked; --apply will refuse to overwrite it.")
     print(f"  Full diff, for the user (the skill's own text, untrusted): {rep['diff']}")
@@ -1079,6 +1342,9 @@ def apply_update(name, lock, force):
         if (dest.exists() or dest.is_symlink()) and str(dest) not in entry["paths"]:
             raise Fail(f"{dest} exists and is not managed by airlock; not touching it")
     st["qdir"] = sdir
+    blocked, _ = trust_status(prov_of(st))
+    if blocked:
+        raise Fail(blocked_message(st["id"], blocked))
     verdict = effective_verdict(st)
     if verdict == "BLOCK" and not force:
         raise Fail(f"the new version of {n} has HIGH audit findings (`airlock update {n}`). Not applying. "
@@ -1145,6 +1411,86 @@ def cmd_update(args):
                 print(f"  UNAVAILABLE  {clean(name, 40):<28} {rep['error']}")
     if args.json:
         print_json({"schema_version": 1, "updates": out})
+
+
+# ---------- trust and block lists ----------
+
+def cmd_trust(args):
+    kind = args.kind
+    path = STATE / "trust.json"
+    trust = load_trust()
+    entry = {k: getattr(args, k).strip() for k in TRUST_KEYS if getattr(args, k, None)}
+    if args.remove is not None:
+        if entry:
+            raise Fail("--remove takes only the entry number")
+        raw = load_json(path, {})
+        items = raw.get(kind, [])
+        if not 1 <= args.remove <= len(items):
+            raise Fail(f"no {kind} entry #{args.remove} (`airlock {kind}` lists them)")
+        gone = items.pop(args.remove - 1)
+        save_json(path, raw)
+        log_decision("un" + kind, gone.get("skill"), [], entry={k: gone[k] for k in TRUST_KEYS if k in gone})
+        print(f"Removed {kind} entry #{args.remove}: {describe(gone)}")
+        return
+    if not entry:
+        if args.reason:
+            raise Fail("say what to " + kind + ": --source, --owner, --repo (with --path), --skill, --commit or --tree")
+        print_trust(trust)
+        return
+    if not (args.reason or "").strip():
+        raise Fail('--reason "…" is required: say why')
+    check_entry(entry, "this entry")
+    key = {k: entry.get(k) for k in TRUST_KEYS}
+    same = [i for i, t in enumerate(trust[kind], 1) if {k: (t.get(k) or "").strip() or None for k in TRUST_KEYS} == key]
+    if same:
+        print(f"Already on your {kind} list as #{same[0]}: {describe(entry)}")
+        return
+    entry.update(reason=args.reason.strip(), added_at=iso(now()))
+    raw = load_json(path, {})
+    raw.setdefault(kind, []).append(entry)
+    save_json(path, raw)
+    log_decision(kind, entry.get("skill"), [], entry["reason"], entry={k: entry[k] for k in TRUST_KEYS if k in entry})
+    print(f"{'TRUSTED' if kind == 'trust' else 'BLOCKED'} #{len(raw[kind])}: {describe(entry)}")
+    sources = load_sources()
+    idx = load_json(STATE / "index.json", {}).get("skills", [])
+    hits = [e for e in idx if entry_matches(entry, provenance(e["source"], e["id"], e["commit"], path=e["path"],
+                                                               sources=sources))]
+    print(f"  Matches {len(hits)} skill(s) in the index now ({sum(1 for e in hits if e['has_scripts'])} with scripts).")
+    if "tree" in entry:
+        print("  A tree entry matches one exact version; the index has no trees, so `find` can't apply it.")
+    if kind == "trust":
+        print("  Static findings still count; trust only lifts the REVIEW for scripts nobody vouched for. "
+              "Block entries win over trust entries.")
+        return
+    for name, e in sorted(load_lock()["skills"].items()):
+        if entry_matches(entry, lock_prov(e)):
+            print(f"  WARNING: docked skill {clean(name, 60)} ({clean(e['id'], 120)}) matches; it stays installed until "
+                  f"you `airlock vent {clean(name, 60)}`.")
+    for m in quarantined():
+        if entry_matches(entry, prov_of(m)):
+            print(f"  In quarantine and now blocked: {clean(m['id'], 120)}")
+
+
+def print_trust(trust):
+    print(f"Trust list ({STATE / 'trust.json'}): skills with scripts from these are not REVIEW for that reason alone")
+    for i, t in enumerate(trust["trust"], 1):
+        print(f"  #{i:<3} {describe(t)}" + (f"  · {clean(t['reason'], 120)}" if t.get("reason") else ""))
+    if not trust["trust"]:
+        print("  (empty: every skill with scripts is REVIEW at least)")
+    print("Block list: never used or docked; --force does not override")
+    for i, t in enumerate(trust["block"], 1):
+        print(f"  #{i:<3} {describe(t)}" + (f"  · {clean(t['reason'], 120)}" if t.get("reason") else ""))
+    if not trust["block"]:
+        print("  (empty)")
+    print("Sources (sources.json) and what the trust list says about them:")
+    for src in load_sources():
+        repo = repo_of(src)
+        whole = provenance(src["id"], None, None, sources=[src])
+        state = ("BLOCKED" if any(entry_matches(t, whole) for t in trust["block"]) else
+                 "trusted" if any(entry_matches(t, whole) for t in trust["trust"]) else
+                 "partly trusted" if any(entry_matches({k: v for k, v in t.items() if k != "path"}, whole)
+                                         for t in trust["trust"] if "path" in t) else "not trusted")
+        print(f"  {clean(src['id'], 40):<32} {clean(repo or src.get('type', ''), 60):<48} {state}")
 
 
 # ---------- budget ----------
@@ -1314,6 +1660,20 @@ def main(argv=None):
     s.add_argument("--force", action="store_true", help="with --apply: override a BLOCK verdict (user decision only)")
     s.add_argument("--json", action="store_true", help='print {"updates": [...]} as one JSON document')
     s.set_defaults(fn=cmd_update)
+
+    for kind, text in (("trust", "show or change your trust list: scripts from these sources are not REVIEW for that alone"),
+                       ("block", "show or change your block list: skills it matches are never used or docked")):
+        s = sub.add_parser(kind, help=text)
+        s.add_argument("--source", help="a source id from sources.json")
+        s.add_argument("--owner", help="a GitHub user or organisation ('anthropics'), or 'host/owner'")
+        s.add_argument("--repo", help="'owner/name' on GitHub, or 'host/owner/name'")
+        s.add_argument("--path", help="with --source, --owner or --repo: a folder inside it ('plugins')")
+        s.add_argument("--skill", help="a skill id ('anthropics-skills/pdf')")
+        s.add_argument("--commit", help="a commit (7+ hex); with --skill: that skill at that commit")
+        s.add_argument("--tree", help="tree_sha256 from `airlock inspect --json`: one exact version")
+        s.add_argument("--reason", help="why (required to add)")
+        s.add_argument("--remove", type=int, metavar="N", help="remove entry N as listed")
+        s.set_defaults(fn=cmd_trust, kind=kind)
 
     s = sub.add_parser("list", help="show docked and quarantined skills")
     s.set_defaults(fn=cmd_list)

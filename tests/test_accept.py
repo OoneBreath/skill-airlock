@@ -46,6 +46,8 @@ class Accept(unittest.TestCase):
         (self.state / "sources.json").write_text(json.dumps({"sources": [
             {"id": "fx", "type": "path", "path": str(self.cat), "trust": "community"},
             {"id": "fx2", "type": "path", "path": str(self.cat2), "trust": "community"}]}))
+        # these tests are about the static audit: their fixture sources are trusted (test_trust.py covers the list)
+        (self.state / "trust.json").write_text(json.dumps({"trust": [{"source": s} for s in ("fx", "fx2", "pl", "local")]}))
         self.assertEqual(self.cli("sync").returncode, 0)
 
     def tearDown(self):

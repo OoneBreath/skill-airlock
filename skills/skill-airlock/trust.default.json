@@ -1,0 +1,8 @@
+{
+  "_comment": "Your trust list and block list; change them with `airlock trust` and `airlock block`, or edit this file in ~/.skill-airlock/trust.json. A skill with scripts that no trust entry matches is REVIEW at least, whatever the static rules find: they can be evaded. A skill a block entry matches is never used or docked, whatever the flags. Entries match airlock's own records (sources.json, the index, the lock), never what a skill says about itself. Keys: source, owner, repo, path, skill, commit, tree; every key an entry gives must match.",
+  "trust": [
+    { "repo": "anthropics/skills", "reason": "Anthropic's skills repository" },
+    { "repo": "anthropics/claude-plugins-official", "path": "plugins", "reason": "Anthropic's own plugins (external_plugins/ are third parties and not trusted by default)" }
+  ],
+  "block": []
+}

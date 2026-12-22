@@ -46,6 +46,8 @@ class Update(unittest.TestCase):
         self.state.mkdir(parents=True)
         (self.state / "sources.json").write_text(json.dumps({"sources": [
             {"id": "fx", "type": "path", "path": str(self.cat), "trust": "community"}]}))
+        # these tests are about the static audit: their fixture sources are trusted (test_trust.py covers the list)
+        (self.state / "trust.json").write_text(json.dumps({"trust": [{"source": s} for s in ("fx", "fx2", "pl", "local")]}))
         self.ok("sync")
 
     def tearDown(self):
@@ -367,6 +369,8 @@ class UpdateLocal(unittest.TestCase):
         write_skill(plug / "skills", "greeter", "echo hi\n", desc="Greets the user by name in a friendly way, nothing else.")
         (self.state / "sources.json").write_text(json.dumps({"sources": [
             {"id": "pl", "type": "path", "path": str(cat), "trust": "community"}]}))
+        # these tests are about the static audit: their fixture sources are trusted (test_trust.py covers the list)
+        (self.state / "trust.json").write_text(json.dumps({"trust": [{"source": s} for s in ("fx", "fx2", "pl", "local")]}))
         self.ok("sync")
         return plug
 

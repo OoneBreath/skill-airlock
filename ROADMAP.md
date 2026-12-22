@@ -32,8 +32,9 @@ Ordered by what makes the tool useful soonest. Versions are targets, not promise
 - [x] `airlock update`: show the diff against the pinned commit and **what the audit says now that it
       didn't before** (e.g. "new network access in scripts/sync.sh"); installs only on `--apply`, exactly
       the copy the report showed
-- [ ] Trust list and blocklist (authors, repos, specific commits). A skill with scripts from a source
-      that isn't on the trust list is REVIEW at least, whatever the static rules find: they can be evaded
+- [x] Trust list and block list (`airlock trust` / `airlock block`: source, owner, repo, folder, skill,
+      commit, exact tree). A skill with scripts no trust entry matches is REVIEW at least, whatever the
+      static rules find: they can be evaded. Blocked skills are never used or docked, even with `--force`
 - [x] Skills inside plugins: the plugin's hooks, MCP servers and hook scripts are audited with the skill
 - [x] What the audit did not read is listed (`not_scanned`); remote-package instructions in prose are flagged
 - [x] Semantic review by a fresh, Read-only subagent (`review-pack` / `review-check`); it can only raise the verdict
