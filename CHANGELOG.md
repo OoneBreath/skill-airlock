@@ -6,7 +6,9 @@
   <skill> <script> [args…]` runs one script of a quarantined skill with Landlock (it reads only the
   toolchain, the skill and `--read` paths, and writes only a fresh work dir), seccomp (no sockets at
   all, no ptrace, process_vm_*, io_uring, bpf, perf events, keyrings or namespaces), an environment
-  rebuilt from an allowlist, and CPU, memory, process, file-size and wall-clock limits. No root, no
+  rebuilt from an allowlist, and CPU, memory, process, file-size and wall-clock limits. No new
+  namespaces and no keystrokes pushed into your terminal; every process the script started is killed
+  when the run ends, and links out of the work dir are removed. No root, no
   `bwrap`, no user namespaces. A probe checks the sandbox before every run, and a missing control
   (macOS, Windows, kernels without Landlock ABI 3) means a refusal that names it. `--check` shows what
   this machine enforces. Runs go to the decision log. Gate, block list and `--force` work as for `use`.

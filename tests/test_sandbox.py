@@ -44,21 +44,53 @@ sys.exit(7)
 '''
 
 
-def bpf_eval(prog, arch, nr):
-    """Run a classic-BPF seccomp program on (arch, nr): enough of BPF for the program airlock builds."""
+def bpf_eval(prog, arch, nr, args=(0, 0)):
+    """Run a classic-BPF seccomp program on one call: enough of BPF for the program airlock builds."""
+    data = {0: nr, 4: arch, 16: args[0] & 0xFFFFFFFF, 24: args[1] & 0xFFFFFFFF}
     acc, pc = 0, 0
     while True:
         code, jt, jf, k = prog[pc]
         if code == 0x20:
-            acc = arch if k == 4 else nr if k == 0 else None
+            acc = data[k]
             pc += 1
-        elif code in (0x15, 0x35):
-            hit = acc == k if code == 0x15 else acc >= k
+        elif code in (0x15, 0x35, 0x45):
+            hit = acc == k if code == 0x15 else acc >= k if code == 0x35 else bool(acc & k)
             pc += 1 + (jt if hit else jf)
         elif code == 0x06:
             return k
         else:
             raise AssertionError(f"unexpected opcode {code:#x}")
+
+
+EPERM, ENOSYS, ALLOW, KILL = 0x00050001, 0x00050026, 0x7FFF0000, 0x80000000
+
+
+ESCAPE = r'''
+import ctypes, fcntl, os, platform, sys, termios, time
+libc = ctypes.CDLL(None, use_errno=True)
+if os.fork() == 0:                      # leave the process group and session, then outlive the run
+    os.setsid()
+    if os.fork() == 0:
+        open("survivor.pid", "w").write(str(os.getpid()))
+        time.sleep(300)
+    os._exit(0)
+r = libc.syscall(56 if platform.machine() == "x86_64" else 220, 0x10000000 | 17, 0, 0, 0, 0)
+if r == 0:
+    os._exit(0)
+print("clone-newuser", "GOT" if r > 0 else "blocked")
+for fd in (0, 1):
+    try:
+        fcntl.ioctl(fd, termios.TIOCSTI, b"#")
+        print("tiocsti GOT")
+    except OSError:
+        pass
+os.symlink(sys.argv[1], "key-link")
+os.symlink("out.txt", "inner-link")
+open("out.txt", "w").write("1\n")
+os.mkfifo("pipe")
+time.sleep(0.5)
+print("done")
+'''
 
 
 class Pure(unittest.TestCase):
@@ -68,14 +100,25 @@ class Pure(unittest.TestCase):
             arch = _sandbox.AUDIT_ARCH[m]
             with self.subTest(arch=m):
                 for name, nr in table.items():
-                    self.assertEqual(bpf_eval(prog, arch, nr), 0x00050001, name)        # EPERM
-                for nr in (0, 1, 3, 56, 57, 59, 60, 63, 220, 221):                     # read, write, clone, exec…
+                    self.assertEqual(bpf_eval(prog, arch, nr), EPERM, name)
+                for nr in (0, 1, 3, 57, 59, 60, 63, 221):                              # read, write, fork, exec…
                     if nr not in table.values():
-                        self.assertEqual(bpf_eval(prog, arch, nr), 0x7FFF0000, nr)      # allow
+                        self.assertEqual(bpf_eval(prog, arch, nr), ALLOW, nr)
                 other = next(a for a in _sandbox.AUDIT_ARCH.values() if a != arch)
-                self.assertEqual(bpf_eval(prog, other, 0), 0x80000000)                 # another ABI: kill
+                self.assertEqual(bpf_eval(prog, other, 0), KILL)                       # another ABI: kill
                 if m == "x86_64":
-                    self.assertEqual(bpf_eval(prog, arch, 0x40000000 + 41), 0x00050001)  # x32 ABI
+                    self.assertEqual(bpf_eval(prog, arch, 0x40000000 + 41), EPERM)     # x32 ABI
+                f = _sandbox.FILTERED[m]
+                self.assertEqual(bpf_eval(prog, arch, f["clone3"]), ENOSYS)
+                thread = 0x3D0F00                                                      # what pthread_create passes
+                self.assertEqual(bpf_eval(prog, arch, f["clone"], (thread, 0)), ALLOW)
+                self.assertEqual(bpf_eval(prog, arch, f["clone"], (17, 0)), ALLOW)     # fork: SIGCHLD
+                for ns in (0x10000000, 0x20000000, 0x40000000, 0x20000, 0x80, 0x02000000):
+                    self.assertEqual(bpf_eval(prog, arch, f["clone"], (ns | 17, 0)), EPERM, hex(ns))
+                self.assertEqual(bpf_eval(prog, arch, f["ioctl"], (1, 0x5412)), EPERM)     # TIOCSTI
+                self.assertEqual(bpf_eval(prog, arch, f["ioctl"], (1, 0x541C)), EPERM)     # TIOCLINUX
+                self.assertEqual(bpf_eval(prog, arch, f["ioctl"], (1, 0x5413)), ALLOW)     # TIOCGWINSZ
+                self.assertEqual(bpf_eval(prog, arch, f["ioctl"], (1, (1 << 32) | 0x5412)), EPERM)  # high bits
 
     def test_interpreter_from_shebang_or_extension(self):
         f = _sandbox.interpreter_for
@@ -132,6 +175,7 @@ class Cli(unittest.TestCase):
                                    "    except OSError:\n        break\n    if pid == 0:\n        time.sleep(200)\n"
                                    "        os._exit(0)\n    n += 1\nprint('forked', n)\n")
         (d / "data.bin").write_bytes(b"\x00\x01")
+        (d / "escape.py").write_text(ESCAPE)
         self.state.mkdir(parents=True)
         (self.state / "sources.json").write_text(json.dumps({"sources": [
             {"id": "fx", "type": "path", "path": str(self.cat), "trust": "community"}]}))
@@ -193,6 +237,20 @@ class Cli(unittest.TestCase):
         self.assertIn("from the venv", r.stdout)
 
     @NEED
+    def test_nothing_outlives_the_run_and_the_output_is_tidied(self):
+        r = self.cli("run", "fx/probe", "scripts/escape.py", str(self.key))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("clone-newuser blocked", r.stdout)
+        self.assertNotIn("GOT", r.stdout)
+        (work,) = self.runs()
+        pid = int((work / "survivor.pid").read_text())
+        self.assertFalse(Path(f"/proc/{pid}").exists(), "a process that left the session outlived the run")
+        self.assertFalse(os.path.lexists(work / "key-link"))
+        self.assertFalse(os.path.lexists(work / "pipe"))
+        self.assertEqual((work / "inner-link").read_text(), "1\n")
+        self.assertIn("removed 2 item(s)", r.stderr)
+
+    @NEED
     def test_without_read_the_input_is_not_readable(self):
         r = self.cli("run", "fx/probe", "scripts/probe.py", str(self.input), str(self.tmp / "o"), str(self.key))
         self.assertIn("blocked input", r.stdout)
@@ -222,6 +280,7 @@ class Cli(unittest.TestCase):
                  (("run", "fx/probe", "scripts/data.bin"), "--with"),
                  (("run", "--read", "/", "fx/probe", "scripts/probe.py"), "too broad"),
                  (("run", "--read", str(self.home), "fx/probe", "scripts/probe.py"), "too broad"),
+                 (("run", "--read", str(self.home.parent), "fx/probe", "scripts/probe.py"), "too broad"),
                  (("run", "--with", "no-such-interpreter-xyz", "fx/probe", "scripts/probe.py"), "not installed")]
         for args, msg in cases:
             with self.subTest(args=args[1:3]):

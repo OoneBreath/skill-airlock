@@ -27,6 +27,12 @@ SYSCALLS = {   # denied with EPERM; numbers from each architecture's syscall tab
                 "perf_event_open": 241, "keyctl": 219, "add_key": 217, "request_key": 218, "unshare": 97,
                 "setns": 268, "io_uring_setup": 425, "io_uring_enter": 426, "io_uring_register": 427},
 }
+FILTERED = {   # allowed, but the filter looks at their arguments (clone3 can't be: its flags sit behind a pointer)
+    "x86_64": {"ioctl": 16, "clone": 56, "clone3": 435},
+    "aarch64": {"ioctl": 29, "clone": 220, "clone3": 435},
+}
+CLONE_NEW_ANY = 0x7E020080   # CLONE_NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID, NEWNET, NEWTIME
+TIOCSTI, TIOCLINUX = 0x5412, 0x541C   # push keystrokes into a terminal; the console's own ioctl
 AUDIT_ARCH = {"x86_64": 0xC000003E, "aarch64": 0xC00000B7}
 LL_CREATE, LL_ADD, LL_RESTRICT = 444, 445, 446          # the same on every architecture
 FS_EXECUTE, FS_WRITE_FILE, FS_READ_FILE, FS_READ_DIR = 1, 2, 4, 8
@@ -35,6 +41,7 @@ FS_REFER, FS_TRUNCATE, FS_IOCTL_DEV = 1 << 13, 1 << 14, 1 << 15
 NET_BIND_TCP, NET_CONNECT_TCP = 1, 2
 SCOPE_ABSTRACT_UNIX, SCOPE_SIGNAL = 1, 2
 PR_SET_NO_NEW_PRIVS, PR_GET_SECCOMP, PR_SET_SECCOMP, SECCOMP_MODE_FILTER = 38, 21, 22, 2
+PR_SET_CHILD_SUBREAPER = 36
 
 DEFAULT_RO = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/sys/devices/system/cpu"]
 DEV_RO, DEV_RW = ["/dev/zero", "/dev/urandom", "/dev/random"], ["/dev/null"]
@@ -91,7 +98,8 @@ def controls():
     return [
         ("files", abi >= 3, files),
         ("network", sec, net),
-        ("syscalls", sec, "seccomp: no ptrace, process_vm_*, io_uring, bpf, perf events, keyrings, namespaces"
+        ("syscalls", sec, "seccomp: no ptrace, process_vm_*, io_uring, bpf, perf events, keyrings, new "
+                          "namespaces, keystrokes pushed into a terminal"
          if sec else "seccomp is not available"),
         ("environment", True, "rebuilt from PATH, LANG, TERM; HOME, TMPDIR and caches inside the work dir"),
         ("limits", True, "CPU seconds, memory (data segment), processes and threads, file size, open files, "
@@ -152,17 +160,52 @@ def _landlock(abi, ro_dirs, rw_dirs, ro_files, rw_files):
 
 
 def _seccomp_program(m):
-    """Classic BPF: wrong architecture → kill; x32 ABI or a denied syscall → EPERM; anything else → allow."""
-    LD_ABS, JEQ, JGE, RET = 0x20, 0x15, 0x35, 0x06
-    ERRNO_EPERM, ALLOW, KILL = 0x00050000 | 1, 0x7FFF0000, 0x80000000
-    checks = ([(JGE, 0x40000000)] if m == "x86_64" else []) + [(JEQ, nr) for nr in sorted(SYSCALLS[m].values())]
-    prog = [(LD_ABS, 0, 0, 4),                                  # seccomp_data.arch
-            (JEQ, 0, len(checks) + 3, AUDIT_ARCH[m]),          # not ours → KILL (last)
-            (LD_ABS, 0, 0, 0)]                                  # seccomp_data.nr
-    for i, (op, k) in enumerate(checks):
-        prog.append((op, len(checks) - i, 0, k))                # match → ERRNO (after ALLOW)
-    prog += [(RET, 0, 0, ALLOW), (RET, 0, 0, ERRNO_EPERM), (RET, 0, 0, KILL)]
-    return prog
+    """Classic BPF the kernel runs on every system call. Another architecture's calls: kill. The x32 ABI or a
+    denied call: EPERM. clone with a namespace flag, ioctl TIOCSTI or TIOCLINUX: EPERM. clone3: ENOSYS, so
+    libc falls back to clone, whose flags the filter can read. Anything else: allow.
+    Returns [(code, jt, jf, k)]; jumps only go forward, as BPF requires."""
+    LD, JEQ, JGE, JSET, RET = 0x20, 0x15, 0x35, 0x45, 0x06
+    deny, f = SYSCALLS[m], FILTERED[m]
+    prog, labels = [], {}
+
+    def ins(op, k, yes=None, no=None):
+        prog.append([op, yes, no, k])
+
+    def label(name):
+        labels[name] = len(prog)
+
+    ins(LD, 4)                                        # seccomp_data.arch
+    ins(JEQ, AUDIT_ARCH[m], None, "kill")
+    ins(LD, 0)                                        # seccomp_data.nr
+    if m == "x86_64":
+        ins(JGE, 0x40000000, "eperm")                 # the x32 ABI: the same calls under other numbers
+    for nr in sorted(deny.values()):
+        ins(JEQ, nr, "eperm")
+    ins(JEQ, f["clone3"], "enosys")
+    ins(JEQ, f["clone"], "clone")
+    ins(JEQ, f["ioctl"], "ioctl")
+    ins(RET, 0x7FFF0000)                              # allow
+    label("clone")
+    ins(LD, 16)                                       # args[0], low 32 bits: the flags
+    ins(JSET, CLONE_NEW_ANY, "eperm")
+    ins(RET, 0x7FFF0000)
+    label("ioctl")
+    ins(LD, 24)                                       # args[1], low 32 bits: the request (an unsigned int)
+    ins(JEQ, TIOCSTI, "eperm")
+    ins(JEQ, TIOCLINUX, "eperm")
+    ins(RET, 0x7FFF0000)
+    label("eperm")
+    ins(RET, 0x00050000 | 1)
+    label("enosys")
+    ins(RET, 0x00050000 | 38)
+    label("kill")
+    ins(RET, 0x80000000)
+    out = []
+    for i, (op, yes, no, k) in enumerate(prog):
+        jt, jf = ((labels[x] - i - 1) if x else 0 for x in (yes, no))
+        assert 0 <= jt < 256 and 0 <= jf < 256, "BPF jumps are forward and short"
+        out.append((op, jt, jf, k))
+    return out
 
 
 def _seccomp(m):
@@ -223,9 +266,45 @@ def spec_for(work, skill_dir, read=(), extra_ro=(), limits=None, path_dirs=()):
             "limits": dict(DEFAULT_LIMITS, **(limits or {}))}
 
 
+def _children():
+    me, out = os.getpid(), []
+    for d in os.listdir("/proc"):
+        if d.isdigit():
+            try:
+                with open(f"/proc/{d}/stat") as fh:
+                    if int(fh.read().rsplit(")", 1)[1].split()[1]) == me:
+                        out.append(int(d))
+            except (OSError, ValueError, IndexError):
+                pass
+    return out
+
+
+def _reap(skip=()):
+    """Kill and reap every orphan the run left: as a subreaper this process inherits them, including ones
+    that left the process group with setsid or setpgid. Repeats until none is left."""
+    for _ in range(1000):
+        kids = [k for k in _children() if k not in skip]
+        if not kids:
+            return
+        for k in kids:
+            try:
+                os.kill(k, signal.SIGKILL)
+            except OSError:
+                pass
+        for k in kids:
+            try:
+                os.waitpid(k, 0)
+            except ChildProcessError:
+                pass
+
+
 def run(argv, spec, stdin=None, capture=False):
-    """Run argv in the sandbox. Returns (returncode, timed_out, stdout, stderr); output is None unless captured."""
+    """Run argv in the sandbox. Returns (returncode, timed_out, stdout, stderr); output is None unless captured.
+    Nothing the script started outlives the call."""
     out = subprocess.PIPE if capture else None
+    if _libc().prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+        raise RuntimeError("could not become the subreaper for the run, so its processes could outlive it")
+    before = set(_children())
     try:
         p = subprocess.Popen(argv, cwd=spec["cwd"], env=spec["env"], preexec_fn=_preexec(spec),
                              start_new_session=True, stdin=stdin if stdin is not None else subprocess.DEVNULL,
@@ -247,7 +326,30 @@ def run(argv, spec, stdin=None, capture=False):
             pass
     if timed_out:
         so, se = p.communicate()
+    _reap(skip=before)
     return p.returncode, timed_out, so, se
+
+
+def tidy(work):
+    """After a run (every process gone): remove links that lead out of the work dir and anything that is not
+    a file, folder or link, so whoever reads the output can't be pointed at ~/.ssh or hang on a FIFO.
+    Returns [(relative path, what it was)]."""
+    import stat as st
+    work, removed = os.path.realpath(work), []
+    for root, dirs, files in os.walk(work, followlinks=False):
+        for name in dirs + files:
+            path = os.path.join(root, name)
+            rel = os.path.relpath(path, work)
+            mode = os.lstat(path).st_mode
+            if st.S_ISLNK(mode):
+                target = os.path.realpath(path)
+                if target != work and not target.startswith(work + os.sep):
+                    os.remove(path)
+                    removed.append((rel, f"link to {target}"))
+            elif not (st.S_ISREG(mode) or st.S_ISDIR(mode)):
+                os.remove(path)
+                removed.append((rel, "special file"))
+    return removed
 
 
 PROBE = r"""

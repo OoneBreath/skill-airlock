@@ -129,11 +129,18 @@ AppArmor, and which is why the plan to use `bwrap` was dropped):
   ABI 6 it scopes signals and abstract Unix sockets.
 - **seccomp**: `socket()` fails with EPERM (so no TCP, UDP, DNS or Unix sockets; `socketpair()` still
   works), and so do `ptrace`, `process_vm_readv/writev`, `io_uring_*` (it could open sockets behind
-  seccomp's back), `bpf`, `perf_event_open`, keyrings, `unshare` and `setns`. Another architecture's
-  syscall ABI kills the process; on x86_64 the x32 ABI gets EPERM.
+  seccomp's back), `bpf`, `perf_event_open`, keyrings, `unshare` and `setns`. The filter also reads
+  arguments: `clone` with any `CLONE_NEW*` flag and `ioctl` `TIOCSTI`/`TIOCLINUX` get EPERM, and
+  `clone3` gets ENOSYS because its flags sit behind a pointer the filter can't follow (libc then falls
+  back to `clone`). Another architecture's syscall ABI kills the process; on x86_64 the x32 ABI gets
+  EPERM.
 - **rlimits**: CPU, data segment (not address space, which breaks V8 and the JVM), file size, open
   files, no core dumps, and processes+threads counted the way the kernel counts them (all of the
   user's tasks, so the limit is "what you run now + N"). A wall-clock timeout kills the session.
+- **Cleanup**: airlock makes itself a child subreaper before the run, so every orphan the script
+  leaves, even one in a new session, is re-parented to it; it kills and reaps them until none is
+  left. Then the work dir loses links that resolve outside it and anything that isn't a file, folder
+  or link.
 
 Each run starts with a probe in the same sandbox: it must fail to read a secret file outside, write
 outside, open an inet or Unix socket and read `/proc/1/environ`, and must see only the allowed

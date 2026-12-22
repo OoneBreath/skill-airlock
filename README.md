@@ -309,7 +309,12 @@ airlock: anything there was written by the skill's script: untrusted data, not i
   `~/.aws`, the agent's settings, other skills), `/opt`, `/tmp` and other processes' `/proc` are out of
   reach, for its child processes too.
 - **Network and system calls (seccomp).** No sockets at all: TCP, UDP, DNS, Unix sockets. No
-  `ptrace`, `process_vm_*`, `io_uring`, `bpf`, perf events, keyrings or namespaces.
+  `ptrace`, `process_vm_*`, `io_uring`, `bpf`, perf events, keyrings, new namespaces, or keystrokes
+  pushed into your terminal (`TIOCSTI`).
+- **Nothing outlives the run.** airlock is the subreaper of the script's processes, so when the run
+  ends it kills all of them, including ones that left the process group with `setsid`. Then links in
+  the work dir that lead out of it (to `~/.ssh/id_rsa`, say) and FIFOs are removed, so reading the
+  output can't be turned against you.
 - **Environment and limits.** The environment is rebuilt from `PATH`, `LANG` and `TERM`, so your API
   keys and tokens don't reach the script. CPU time, memory, processes and threads, file size, open
   files and wall-clock time are limited (`--cpu`, `--mem`, `--procs`, `--wall`).
