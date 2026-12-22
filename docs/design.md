@@ -101,8 +101,9 @@ the agent add a semantic pass without airlock calling a model.
   task only. No future session sees it.
 - **temp**: installed with `expires` in `lock.json`. `airlock vent --expired` removes expired ones; a SessionStart
   hook can run it automatically.
-- **keep**: installed and pinned to a commit. `airlock update` shows the diff and re-audits before
-  anything changes.
+- **keep**: installed and pinned to a commit. `airlock update` stages the source's new version,
+  audits both versions with today's rules, shows the diff and the findings that are new, and installs
+  only on `--apply` (the staged copy, hash-checked; never over a local edit).
 - **fork** (v0.4): for agents that support running a skill in a sub-agent (Claude Code: `context: fork`
   frontmatter, to be verified per agent). Only the result returns to the main conversation.
 

@@ -206,7 +206,8 @@ airlock accept server-audit <id> <id> … --reason "port probe in probe_external
   name — are refused.
 - **Scope and verdict.** An acceptance applies to that source and skill only. An accepted skill is
   never `CLEAN`; the best it gets is `OK`, with "N finding(s) accepted by you".
-- **Where it's recorded.** Every accept and revoke goes to `~/.skill-airlock/decisions.jsonl`.
+- **Where it's recorded.** Every accept and revoke goes to `~/.skill-airlock/decisions.jsonl`, next to
+  every dock, update and vent.
 
 **Limits.** This is a static filter. A clean report means "nothing known was found", not "safe".
 Pattern rules can always be evaded by code written to dodge them, so treat REVIEW as "read it
@@ -255,7 +256,27 @@ once each path is checked against that agent's own docs.
 
 Every install is recorded in `~/.skill-airlock/lock.json`: source, exact commit, sha256 of every
 file, mode, expiry and audit verdict. `airlock verify` reports any file that changed since install,
-whether from an upstream update or a local edit.
+for example a local edit. Upstream changes never reach an installed skill on their own: the copy stays
+as it was docked until you update it.
+
+### Updates
+
+After `airlock sync`, `airlock update` lists the docked skills whose source changed. For one of them,
+`airlock update <name>` copies the new version into a staging area, audits it, and reports:
+
+- which files changed, were added or removed (`+/−` lines), with the full diff saved for you to read;
+- **what the audit flags now that it didn't before**, e.g. new network access in `scripts/sync.sh`.
+  Both versions are audited with today's rules and compared by finding id, so a line that only moved
+  is not new, and a finding that only appears because airlock's own rules changed is counted
+  separately;
+- which findings are gone, and which of your acceptances no longer match because their file changed;
+- the verdict before and after.
+
+Nothing is installed until you run `airlock update <name> --apply`, and that installs exactly the
+staged copy you were shown (its hashes are checked). A new version with HIGH findings needs `--force`,
+like `dock`. An installed copy you edited by hand is never overwritten, and a skill that renamed itself
+upstream is reported under its new name instead of being installed under the old one. Mode, agents and
+expiry stay as they were.
 
 ## Install
 
@@ -285,6 +306,7 @@ into `~/.claude/settings.json`, keeping everything else, and backs it up first. 
 | `airlock dock <skill> --temp 7d \| --keep [--agent …]` | install from quarantine |
 | `airlock vent <skill…> \| --expired` | remove skills Airlock installed |
 | `airlock list` | docked and quarantined skills |
+| `airlock update [name…] [--apply]` | after `sync`: what changed in docked skills and what the audit says now; installs only with `--apply` |
 | `airlock verify` | check installed files against the lock |
 | `airlock budget [--days 30]` | context cost, unused skills, overlaps |
 

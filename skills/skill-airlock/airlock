@@ -6,6 +6,7 @@ Python 3 stdlib (+ git for `sync`). No telemetry: the only network access is
 """
 import argparse
 import datetime as dt
+import difflib
 import hashlib
 import json
 import os
@@ -317,7 +318,11 @@ def resolve_catalog(ref):
         raise Fail(f"'{clean(ref, 80)}' is not in the index (try `airlock find`) and is not a skill directory")
     if len(hits) > 1:
         raise Fail(f"'{clean(ref, 80)}' is ambiguous: " + ", ".join(clean(e["id"], 120) for e in hits))
-    e = dict(hits[0])
+    return catalog_paths(dict(hits[0]))
+
+
+def catalog_paths(e):
+    """Add the skill's directory in the mirror (root) and its plugin's root (plugin_abs) to an index entry."""
     src = next((s for s in load_sources() if s["id"] == e["source"]), None)
     if src is None:
         raise Fail(f"source '{e['source']}' is no longer in sources.json")
@@ -364,12 +369,13 @@ def load_accepted():
     return load_json(STATE / "accepted.json", {"accepted": []})
 
 
-def log_decision(action, skill_id, ids, reason=None):
+def log_decision(action, skill_id, ids, reason=None, **extra):
     """Append-only decision log: one JSON object per line."""
     STATE.mkdir(parents=True, exist_ok=True)
     rec = {"ts": iso(now()), "action": action, "skill": skill_id, "ids": list(ids)}
     if reason is not None:
         rec["reason"] = reason
+    rec.update(extra)
     with open(STATE / "decisions.jsonl", "a", encoding="utf-8") as fh:
         fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
@@ -696,7 +702,21 @@ def cmd_dock(args):
     prev = lock["skills"].get(name)
     if prev and prev["id"] != m["id"]:
         raise Fail(f"'{name}' is already docked from {prev['id']}: `airlock vent {name}` first")
-    paths = []
+    expires = iso(now() + parse_duration(args.temp)) if args.temp else None
+    paths = install(m, agents, prev)
+    mode = "temp" if args.temp else "keep"
+    lock["skills"][name] = lock_entry(m, mode, expires, agents, paths)
+    save_json(STATE / "lock.json", lock)
+    log_decision("dock", m["id"], [], commit=m["commit"], verdict=m["verdict"], mode=mode, expires=expires,
+                 agents=agents, forced=bool(args.force and m["verdict"] == "BLOCK"))
+    until = f"until {expires}" if expires else "pinned, kept"
+    print(f"DOCKED {name} ({m['id']} @ {m['commit'][:10]}, {until}) → {', '.join(paths)}")
+    print("New sessions will see it. Remove it any time with `airlock vent " + name + "`.")
+
+
+def install(m, agents, prev):
+    """Copy a quarantined skill into each agent's skills directory; only over a copy airlock installed."""
+    name, paths = m["name"], []
     for a in agents:
         dest = AGENTS[a] / name
         if dest.exists() or dest.is_symlink():
@@ -706,17 +726,16 @@ def cmd_dock(args):
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(m["qdir"] / "skill", dest, symlinks=True)
         paths.append(str(dest))
-    expires = iso(now() + parse_duration(args.temp)) if args.temp else None
+    return paths
+
+
+def lock_entry(m, mode, expires, agents, paths, docked_at=None):
     last = load_json(m["qdir"] / "audit.json", {})   # verdict + finding ids, never the excerpts
-    lock["skills"][name] = {"id": m["id"], "source": m["source"], "commit": m["commit"],
-                            "mode": "temp" if args.temp else "keep", "expires": expires, "agents": agents,
-                            "paths": paths, "docked_at": iso(now()), "verdict": m["verdict"], "files": m["files"],
-                            "tree_sha256": last.get("tree_sha256") or _audit.tree_digest(m["files"]),
-                            "finding_ids": [f["id"] for f in last.get("findings", [])]}
-    save_json(STATE / "lock.json", lock)
-    until = f"until {expires}" if expires else "pinned, kept"
-    print(f"DOCKED {name} ({m['id']} @ {m['commit'][:10]}, {until}) → {', '.join(paths)}")
-    print("New sessions will see it. Remove it any time with `airlock vent " + name + "`.")
+    return {"id": m["id"], "source": m["source"], "commit": m["commit"], "mode": mode, "expires": expires,
+            "agents": agents, "paths": paths, "docked_at": docked_at or iso(now()), "verdict": m["verdict"],
+            "files": m["files"], "plugin_files": m.get("plugin_files"), "origin": m.get("origin"),
+            "tree_sha256": last.get("tree_sha256") or _audit.tree_digest(m["files"]),
+            "finding_ids": [f["id"] for f in last.get("findings", [])]}
 
 
 def _remove(path, name):
@@ -740,12 +759,15 @@ def cmd_vent(args):
     if not names and not args.expired:
         raise Fail("name skills to vent, or use --expired")
     vented, changed = [], False
+    expired = set(names[len(args.skills):])
     for name in dict.fromkeys(names):
         entry = lock["skills"].pop(name, None)
         if entry:
             changed = True
             for p in entry["paths"]:
                 _remove(p, name)
+            log_decision("vent", entry["id"], [], reason="expired" if name in expired else None,
+                         commit=entry["commit"])
         dropped = []
         if not args.keep_quarantine:
             items = quarantined()
@@ -808,6 +830,321 @@ def cmd_verify(args):
             else:
                 print(f"  OK       {name}  {p}")
     sys.exit(1 if bad else 0)
+
+
+# ---------- update: a docked skill against its source, re-audited ----------
+
+MEASURED = {"oversized", "large-file"}   # findings whose id holds a size, not the evidence
+UPDATE_UNTRUSTED = ["name", "new_findings[].excerpt", "new_findings[].message", "files[].file",
+                    "gone_findings[].file"]
+
+
+def _source_now(name, entry):
+    """The docked skill's source as it is now (after the last `sync`): an index entry with root + plugin_abs."""
+    sid = entry["id"]
+    if entry["source"] == "local":
+        origin = entry.get("origin") or load_json(STATE / "quarantine" / qid(sid) / "meta.json", {}).get("origin")
+        if not origin or not (Path(origin) / "SKILL.md").is_file():
+            raise Fail(f"{clean(sid, 120)} was docked from a local directory that is gone ({clean(str(origin), 160)})")
+        e = resolve_catalog(origin)
+        if e["id"] != sid:
+            raise Fail(f"{clean(origin, 160)} is now {clean(e['id'], 120)}, not {clean(sid, 120)}")
+        return e
+    idx = load_index()
+    hits = [e for e in idx if e["id"] == sid]
+    if not hits:
+        origin = entry.get("origin") or load_json(STATE / "quarantine" / qid(sid) / "meta.json", {}).get("origin")
+        src = next((s for s in load_sources() if s["id"] == entry["source"]), None)
+        if src and origin:
+            base = Path(src["path"]).expanduser() if src.get("type") == "path" else STATE / "mirrors" / qid(src["id"])
+            moved = [e for e in idx if e["source"] == entry["source"] and str(base / e["path"]) == origin]
+            if moved:
+                new = clean(moved[0]["id"], 120)
+                raise Fail(f"{clean(sid, 120)} renamed itself upstream: the same folder is now {new}. Vent "
+                           f"{clean(name, 60)}, then inspect and dock {new}")
+        raise Fail(f"{clean(sid, 120)} is no longer in the index of {clean(entry['source'], 60)} (removed upstream, "
+                   "or the source failed at the last sync); the docked copy stays as it is")
+    return catalog_paths(dict(hits[0]))
+
+
+def _stage(e, dest):
+    """Copy a skill (and its plugin's authority files) the way `inspect` does; returns (files, plugin_files)."""
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(e["root"], dest / "skill", symlinks=True, ignore=shutil.ignore_patterns(".git"))
+    if e.get("plugin_abs"):
+        copy_plugin(e["plugin_abs"], dest / "plugin")
+    return tree_hashes(dest / "skill"), (tree_hashes(dest / "plugin") if e.get("plugin_abs") else None)
+
+
+def _baseline(entry):
+    """The docked version as airlock pinned it.
+    Returns (skill_dir, plugin_dir or None, plugin hashes: dict, {} for no plugin, None if never recorded)."""
+    q = STATE / "quarantine" / qid(entry["id"])
+    qm = load_json(q / "meta.json", None)
+    recorded = (entry.get("plugin_files") or {}) if "plugin_files" in entry else None
+    if qm and qm.get("files") == entry["files"] and tree_hashes(q / "skill") == entry["files"]:
+        ph = qm.get("plugin_files") or {}
+        if recorded is None or recorded == ph:
+            intact = not ph or tree_hashes(q / "plugin") == ph
+            return q / "skill", (q / "plugin" if ph and intact else None), ph
+    for p in entry["paths"]:
+        if Path(p).is_dir() and tree_hashes(p) == entry["files"]:
+            return Path(p), None, recorded
+    raise Fail(f"no unchanged copy of {clean(entry['id'], 120)} left to compare with: its installed files changed "
+               "(`airlock verify`) and the quarantined copy is another version. Vent it and inspect again.")
+
+
+def _text_lines(path):
+    p = Path(path)
+    if p.is_symlink() or not p.is_file() or p.stat().st_size > 1_000_000:
+        return None
+    data = p.read_bytes()
+    if b"\0" in data:
+        return None
+    try:
+        return data.decode("utf-8").splitlines(keepends=True)
+    except UnicodeDecodeError:
+        return None
+
+
+def tree_diff(old_root, old, new_root, new, prefix=""):
+    """File-level changes plus a unified diff of the text files. old_root None = old content not kept."""
+    rows, chunks = [], []
+    for rel in sorted(set(old) | set(new)):
+        a, b = old.get(rel), new.get(rel)
+        if a == b:
+            continue
+        status = "A" if a is None else "D" if b is None else "M"
+        al = [] if a is None else (_text_lines(old_root / rel) if old_root else None)
+        bl = [] if b is None else _text_lines(new_root / rel)
+        name = prefix + rel
+        if al is None or bl is None:
+            why = ("symlink" if str(a).startswith("link:") or str(b).startswith("link:") else
+                   "content of the docked version not kept" if al is None and old_root is None else "binary or unreadable")
+            rows.append({"status": status, "file": name, "plus": None, "minus": None, "note": why})
+            chunks.append(f"=== {name} ({status}): {why}\n")
+            continue
+        d = list(difflib.unified_diff(al, bl, f"a/{name}", f"b/{name}"))
+        body = [x for x in d[2:] if not x.startswith("@@")]      # d[:2] are the ---/+++ headers
+        rows.append({"status": status, "file": name, "note": None,
+                     "plus": sum(1 for x in body if x.startswith("+")),
+                     "minus": sum(1 for x in body if x.startswith("-"))})
+        chunks.append("".join(x if x.endswith("\n") else x + "\n\\ No newline at end of file\n" for x in d))
+    return rows, "".join(chunks)
+
+
+def update_report(name, entry, quiet=False, summary_only=False):
+    """Stage the source's current version of a docked skill, audit it, compare it with the docked one."""
+    e = _source_now(name, entry)
+    sdir = STATE / "updates" / qid(entry["id"])
+    files, plugin = _stage(e, sdir)
+    base_dir, base_plugin_dir, base_plugin = _baseline(entry)
+    plugin_now = plugin or {}
+    if files == entry["files"] and (base_plugin is None or plugin_now == base_plugin):
+        shutil.rmtree(sdir)
+        rep = {"skill": clean(name, 64), "id": clean(entry["id"], 120), "status": "up-to-date",
+               "commit": clean(e["commit"], 40), "plugin_compared": base_plugin is not None}
+        if not quiet:
+            same = "" if e["commit"] == entry["commit"] else f" (new commit {clean(e['commit'], 40)[:10]}, same files)"
+            print(f"UP TO DATE {clean(name, 60)}: {clean(entry['id'], 120)} @ {clean(entry['commit'], 40)[:10]}{same}")
+        return rep
+    report = _audit.audit(sdir / "skill", plugin_root=sdir / "plugin" if plugin is not None else None)
+    old_q = load_json(STATE / "quarantine" / qid(entry["id"]) / "meta.json", {})
+    old_audit = load_json(STATE / "quarantine" / qid(entry["id"]) / "audit.json", {}) \
+        if old_q.get("files") == entry["files"] else {}
+    meta = {"id": entry["id"], "name": report["name"] or e["name"], "source": entry["source"], "trust": e["trust"],
+            "commit": e["commit"], "origin": str(e["root"]), "inspected_at": iso(now()), "verdict": report["verdict"],
+            "counts": report["counts"], "files": files, "uses": old_q.get("uses") or [], "plugin_files": plugin}
+    data = audit_json(report, sdir / "skill", skill_id=entry["id"], source=entry["source"], commit=e["commit"])
+    data, accepted, stale = apply_accepted(data, entry["id"], entry["source"], all_hashes(meta))
+    meta["verdict"] = data["verdict"]
+    save_json(sdir / "meta.json", meta)
+    save_json(sdir / "audit.json", data)
+
+    # what the audit says now that it didn't before: today's rules on both versions, compared by finding id
+    base = _audit.audit(base_dir, plugin_root=base_plugin_dir)
+    base_all = base.get("all_findings", base["findings"])
+    base_ids = {f["id"] for f in base_all}
+    now_ids = {f["id"] for f in data["findings"]}
+    # a size finding ("SKILL.md over 500 lines", "N bytes") carries the measure in its id: the same rule on the
+    # same file in both versions is the same finding, not one gone and one new. Only these rules: others at
+    # line 0 (exfil-pattern) name the files involved, and a change there must show.
+    same = {(f["rule"], f["file"]) for f in base_all if f["rule"] in MEASURED} & \
+        {(f["rule"], f["file"]) for f in data["findings"] if f["rule"] in MEASURED}
+    new = [f for f in data["findings"] if f["id"] not in base_ids and (f["rule"], f["file"]) not in same]
+    new.sort(key=lambda f: (_audit.SEVERITIES.index(f["severity"]), f["file"], f["line"]))
+    gone = [{"id": f["id"], "rule": f["rule"], "severity": f["severity"], "file": _audit.sanitize(f["file"], 200),
+             "line": f["line"]} for f in base_all if f["id"] not in now_ids and (f["rule"], f["file"]) not in same]
+    gone.sort(key=lambda f: (_audit.SEVERITIES.index(f["severity"]), f["file"], f["line"]))
+    rules_changed = len(base_ids - set(entry.get("finding_ids") or []))
+
+    rows, diff = tree_diff(base_dir, entry["files"], sdir / "skill", files)
+    prow, pdiff = tree_diff(base_plugin_dir, base_plugin or {}, sdir / "plugin", plugin_now, prefix="plugin/")
+    rows += prow
+    (sdir / "update.diff").write_text(diff + pdiff, encoding="utf-8")
+    rep = {"schema_version": 1, "untrusted_fields": UPDATE_UNTRUSTED, "status": "changed",
+           "skill": clean(name, 64), "id": clean(entry["id"], 120), "source": clean(entry["source"], 60),
+           "name": _audit.sanitize(meta["name"], 64),
+           "from": {"commit": entry["commit"], "tree_sha256": entry["tree_sha256"], "verdict": entry["verdict"]},
+           "to": {"commit": e["commit"], "tree_sha256": data["tree_sha256"], "verdict": data["verdict"],
+                  "static_verdict": data["static_verdict"]},
+           "files": [dict(r, file=_audit.sanitize(r["file"], 200)) for r in rows],
+           "plugin_compared": base_plugin is not None, "plugin_content_compared": base_plugin_dir is not None or not base_plugin,
+           "new_findings": new, "gone_findings": gone, "accepted": sorted(accepted), "stale_acceptances": stale,
+           "rules_changed": rules_changed, "diff": str(sdir / "update.diff"), "staged": str(sdir),
+           "locally_changed": [p for p in entry["paths"] if Path(p).exists()
+                               and (not Path(p).is_dir() or tree_hashes(p) != entry["files"])],
+           "semantic_review_dropped": (old_audit.get("review") or {}).get("status") == "valid",
+           "summary_only": summary_only, "generated_at": iso(now())}
+    save_json(sdir / "update.json", rep)
+    if not quiet:
+        print_update(name, rep)
+    return rep
+
+
+def print_update(name, rep):
+    n = clean(name, 60)
+    count = {k: sum(1 for r in rep["files"] if r["status"] == k) for k in "MAD"}
+    print(f"UPDATE {n}: {rep['id']} @ {clean(rep['from']['commit'], 40)[:10]} → {clean(rep['to']['commit'], 40)[:10]}")
+    to = rep["to"]["verdict"] + (f" (static audit: {rep['to']['static_verdict']}; {len(rep['accepted'])} "
+                                 "finding(s) accepted by you)" if rep["accepted"] else "")
+    print(f"  verdict: docked {rep['from']['verdict']} → new {to}")
+    print(f"  files: {count['M']} changed · {count['A']} added · {count['D']} removed")
+    for r in rep["files"][:40]:
+        stats = r["note"] if r["plus"] is None else f"+{r['plus']} −{r['minus']}"
+        print(f"    {r['status']} {r['file']}  {stats}")
+    if len(rep["files"]) > 40:
+        print(f"    … {len(rep['files']) - 40} more in {rep['diff']}")
+    if not rep["plugin_compared"]:
+        print("  The plugin's files were not recorded when this skill was docked: they are compared as new.")
+    elif not rep["plugin_content_compared"]:
+        print("  The docked plugin files are known by hash only: its findings are compared as new.")
+    if rep["new_findings"]:
+        print("  New findings (the audit flags these in the new version and not in the docked one):")
+        for f in rep["new_findings"]:
+            tag = " (accepted by you)" if f.get("accepted") else ""
+            print(f"    {f['severity'].upper():6} {f['rule']:<22} {clean(f['file'], 80)}:{f['line']}{tag}")
+            print(f"           {f['message']}  ┊ {f['excerpt']}")
+    else:
+        print("  No new findings.")
+    if rep["gone_findings"]:
+        print("  Gone (in the docked version, not in the new one):")
+        for f in rep["gone_findings"][:10]:
+            print(f"    {f['severity'].upper():6} {f['rule']:<22} {f['file']}:{f['line']}")
+        if len(rep["gone_findings"]) > 10:
+            print(f"    … {len(rep['gone_findings']) - 10} more")
+    if rep["stale_acceptances"]:
+        print(f"  {rep['stale_acceptances']} acceptance(s) no longer match (the line or a file it depends on changed): "
+              "those findings count again.")
+    if rep["semantic_review_dropped"]:
+        print("  The docked version had a semantic review; it doesn't carry over to the new one.")
+    if rep["rules_changed"]:
+        print(f"  Note: today's rules find {rep['rules_changed']} finding(s) in the docked version that the audit at "
+              "dock time did not (airlock's rules changed). They are not listed as new here.")
+    for p in rep["locally_changed"]:
+        print(f"  WARNING: {p} was changed after it was docked; --apply will refuse to overwrite it.")
+    print(f"  Full diff, for the user (the skill's own text, untrusted): {rep['diff']}")
+    print(f"  Staged at {rep['staged']}; nothing installed or changed yet.")
+    if rep["to"]["verdict"] == "BLOCK":
+        print("Recommendation: do not apply. HIGH findings in the new version; only the user can decide to override "
+              "with --force.")
+    print(f"To install exactly this version, after the user has agreed: airlock update {n} --apply")
+
+
+def apply_update(name, lock, force):
+    entry = lock["skills"].get(name)
+    if not entry:
+        raise Fail(f"'{clean(name, 60)}' is not docked")
+    n, sdir = clean(name, 60), STATE / "updates" / qid(entry["id"])
+    rep, st = load_json(sdir / "update.json", None), load_json(sdir / "meta.json", None)
+    if not rep or not st:
+        raise Fail(f"nothing staged for {n}: run `airlock update {n}` and show the user the report first")
+    if rep.get("summary_only"):
+        raise Fail(f"only the one-line check ran for {n}: run `airlock update {n}` and show the user the report first")
+    if rep["from"]["tree_sha256"] != entry["tree_sha256"]:
+        raise Fail(f"{n} was docked again after the report: run `airlock update {n}` again")
+    if tree_hashes(sdir / "skill") != st["files"] or _audit.tree_digest(st["files"]) != rep["to"]["tree_sha256"] or \
+            (st.get("plugin_files") is not None and tree_hashes(sdir / "plugin") != st["plugin_files"]):
+        raise Fail(f"the staged copy of {n} changed after the report: run `airlock update {n}` again")
+    for p in entry["paths"]:
+        if Path(p).exists() and (not Path(p).is_dir() or tree_hashes(p) != entry["files"]):
+            raise Fail(f"{p} was changed after it was docked (`airlock verify`); not overwriting it. "
+                       f"Restore it, or vent {n} and dock the new version.")
+    if st["name"] != name:
+        raise Fail(f"the new version names itself {clean(st['name'], 64)!r}, not {n!r}: "
+                   f"vent {n}, then inspect and dock it under its new name")
+    for a in entry["agents"]:
+        dest = AGENTS[a] / name
+        if (dest.exists() or dest.is_symlink()) and str(dest) not in entry["paths"]:
+            raise Fail(f"{dest} exists and is not managed by airlock; not touching it")
+    st["qdir"] = sdir
+    verdict = effective_verdict(st)
+    if verdict == "BLOCK" and not force:
+        raise Fail(f"the new version of {n} has HIGH audit findings (`airlock update {n}`). Not applying. "
+                   "Only the user can decide to override with --force.")
+    qdir = STATE / "quarantine" / qid(entry["id"])
+    if qdir.exists():
+        shutil.rmtree(qdir)
+    qdir.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(sdir), str(qdir))
+    st.update(qdir=qdir, verdict=verdict)
+    save_json(qdir / "meta.json", {k: v for k, v in st.items() if k != "qdir"})
+    paths = install(st, entry["agents"], entry)
+    new_entry = lock_entry(st, entry["mode"], entry.get("expires"), entry["agents"], paths,
+                           docked_at=entry.get("docked_at"))
+    new_entry["updated_at"] = iso(now())
+    lock["skills"][name] = new_entry
+    save_json(STATE / "lock.json", lock)
+    log_decision("update", entry["id"], [f["id"] for f in rep["new_findings"]], commit=st["commit"],
+                 previous_commit=entry["commit"], verdict=verdict, forced=bool(force and verdict == "BLOCK"))
+    print(f"UPDATED {n} ({clean(entry['id'], 120)} @ {clean(entry['commit'], 40)[:10]} → {clean(st['commit'], 40)[:10]}, "
+          f"audit {verdict}) → {', '.join(paths)}")
+    print("New sessions will see the new version.")
+
+
+def cmd_update(args):
+    lock = load_lock()
+    if args.apply:
+        if not args.skills:
+            raise Fail("name the skill to apply: `airlock update NAME --apply`")
+        for name in args.skills:
+            apply_update(name, lock, args.force)
+        return
+    names = args.skills or sorted(lock["skills"])
+    if not names:
+        print("Nothing docked.")
+        return
+    for name in args.skills:
+        if name not in lock["skills"]:
+            raise Fail(f"'{clean(name, 60)}' is not docked (`airlock list`); `airlock inspect` shows a skill's "
+                       "current version")
+    idx = load_json(STATE / "index.json", {})
+    out = []
+    if not args.skills and not args.json:
+        print(f"Docked skills against their sources (index synced {clean(idx.get('synced_at') or 'never', 25)}; "
+              "`airlock sync` fetches what changed upstream).")
+    for name in names:
+        try:
+            rep = update_report(name, lock["skills"][name], quiet=args.json or not args.skills,
+                                summary_only=not args.skills)
+        except Fail as err:
+            if args.skills and not args.json:
+                raise
+            rep = {"skill": clean(name, 64), "id": clean(lock["skills"][name]["id"], 120), "status": "unavailable",
+                   "error": str(err)}
+        out.append(rep)
+        if not args.skills and not args.json:
+            if rep["status"] == "changed":
+                print(f"  CHANGED      {clean(name, 40):<28} {len(rep['files'])} file(s), new findings "
+                      f"{len(rep['new_findings'])}, verdict {rep['from']['verdict']} → {rep['to']['verdict']}"
+                      f"  → `airlock update {clean(name, 40)}`")
+            elif rep["status"] == "up-to-date":
+                print(f"  up to date   {clean(name, 40):<28} {rep['id']} @ {clean(rep['commit'], 40)[:10]}")
+            else:
+                print(f"  UNAVAILABLE  {clean(name, 40):<28} {rep['error']}")
+    if args.json:
+        print_json({"schema_version": 1, "updates": out})
 
 
 # ---------- budget ----------
@@ -970,6 +1307,13 @@ def main(argv=None):
     s.add_argument("--keep-quarantine", action="store_true", help="uninstall but keep the quarantined copy")
     s.add_argument("--hook", action="store_true", help="quiet mode for a SessionStart hook; never fails")
     s.set_defaults(fn=cmd_vent)
+
+    s = sub.add_parser("update", help="compare docked skills with their source, re-audited; apply only on request")
+    s.add_argument("skills", nargs="*", help="docked skill names (none: a one-line check of every docked skill)")
+    s.add_argument("--apply", action="store_true", help="install the version the last report staged (after the user agreed)")
+    s.add_argument("--force", action="store_true", help="with --apply: override a BLOCK verdict (user decision only)")
+    s.add_argument("--json", action="store_true", help='print {"updates": [...]} as one JSON document')
+    s.set_defaults(fn=cmd_update)
 
     s = sub.add_parser("list", help="show docked and quarantined skills")
     s.set_defaults(fn=cmd_list)

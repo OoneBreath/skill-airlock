@@ -80,8 +80,10 @@ class Accept(unittest.TestCase):
         self.assertIn("comes back as soon as", r.stdout)
         r = self.cli("dock", "fx/sec-tool", "--keep")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(self.decisions()[-1]["action"], "accept")
-        self.assertEqual(sorted(self.decisions()[-1]["ids"]), sorted(high))
+        accept, dock = self.decisions()[-2:]
+        self.assertEqual(accept["action"], "accept")
+        self.assertEqual(sorted(accept["ids"]), sorted(high))
+        self.assertEqual((dock["action"], dock["verdict"], dock["mode"], dock["forced"]), ("dock", "REVIEW", "keep", False))
         text = self.cli("inspect", "fx/sec-tool").stdout
         self.assertIn("ACCEPTED HIGH", text)
         self.assertIn("accepted by you", text)
