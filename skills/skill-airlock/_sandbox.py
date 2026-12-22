@@ -479,10 +479,13 @@ def must_fail(name, fn):
         bad.append(name)
     except OSError:
         pass
-secret, outside, port, unix_path, mac = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4], sys.argv[5] == "1"
+secret, outside, unix_path, mac = sys.argv[1], sys.argv[2], sys.argv[5], sys.argv[6] == "1"
+port, uport = int(sys.argv[3]), int(sys.argv[4])
 must_fail("files: read outside", lambda: open(secret).read())
 must_fail("files: write outside", lambda: open(outside, "w").write("x"))
 must_fail("network: TCP to a listening port", lambda: socket.create_connection(("127.0.0.1", port), 2))
+must_fail("network: UDP to a bound port",
+          lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("127.0.0.1", uport)))
 must_fail("network: a listening Unix socket", lambda: socket.socket(socket.AF_UNIX).connect(unix_path))
 if mac:
     def fork():
@@ -521,6 +524,8 @@ def selftest(spec, state_dir):
     tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     tcp.bind(("127.0.0.1", 0))
     tcp.listen(1)
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(("127.0.0.1", 0))
     udir = tempfile.mkdtemp(prefix="al")            # short: Unix socket paths are limited to ~104 bytes
     upath = os.path.join(udir, "s")
     usock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -529,12 +534,13 @@ def selftest(spec, state_dir):
     os.environ["AIRLOCK_PROBE_CANARY"] = "must not reach the sandbox"   # run() must not pass it on
     try:
         rc, timed_out, so, se = run([sys.executable, "-I", "-c", PROBE, secret, outside, str(tcp.getsockname()[1]),
-                                     upath, "1" if sys.platform == "darwin" else "0"], pspec, capture=True)
+                                     str(udp.getsockname()[1]), upath, "1" if sys.platform == "darwin" else "0"], pspec, capture=True)
     except RuntimeError as e:
         return [str(e)]
     finally:
         os.environ.pop("AIRLOCK_PROBE_CANARY", None)
         tcp.close()
+        udp.close()
         usock.close()
         shutil.rmtree(udir, ignore_errors=True)
     held = [x for x in (so or b"").decode("utf-8", "replace").splitlines() if x.strip()]

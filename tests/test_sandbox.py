@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -34,8 +35,8 @@ def t(name, fn):
 t("home-key", lambda: open(os.environ.get("REAL_KEY", "/nonexistent")).read())
 t("input", lambda: open(sys.argv[1]).read())
 t("inet", lambda: socket.create_connection(("192.0.2.1", 443), 2))
-t("udp", lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
-t("unix", lambda: socket.socket(socket.AF_UNIX))
+t("udp", lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("127.0.0.1", 9)))
+t("unix", lambda: socket.socket(socket.AF_UNIX).connect(sys.argv[4]))
 t("write-skill", lambda: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "x"), "w").write("x"))
 t("write-outside", lambda: open(sys.argv[2], "w").write("x"))
 t("child-cat", lambda: subprocess.run(["cat", sys.argv[3]], check=True, capture_output=True))
@@ -210,8 +211,14 @@ class Cli(unittest.TestCase):
     @NEED
     def test_script_reads_and_writes_only_what_it_is_given(self):
         outside = self.tmp / "outside.txt"
+        udir = tempfile.mkdtemp(prefix="al")        # short: Unix socket paths are limited to ~104 bytes
+        self.addCleanup(shutil.rmtree, udir, True)
+        usock = socket.socket(socket.AF_UNIX)
+        self.addCleanup(usock.close)
+        usock.bind(os.path.join(udir, "s"))
+        usock.listen(1)                            # a real listener, so only the sandbox can make connect fail
         r = self.cli("run", "--read", str(self.input), "fx/probe", "scripts/probe.py", str(self.input), str(outside),
-                     str(self.key), REAL_KEY=str(self.key))
+                     str(self.key), os.path.join(udir, "s"), REAL_KEY=str(self.key))
         self.assertEqual(r.returncode, 7, r.stderr)                 # the script's own exit code
         for name in ("home-key", "inet", "udp", "unix", "write-skill", "write-outside", "child-cat"):
             self.assertIn(f"blocked {name}", r.stdout)
@@ -321,8 +328,8 @@ class Cli(unittest.TestCase):
     def test_the_probe_catches_a_hole(self):
         """A sandbox that lets the probe read its secret is reported, so a broken one can't run a script."""
         work = self.tmp / "w"
+        os.makedirs(self.state / "runs" / ".probe", exist_ok=True)     # first: spec_for reads it as a directory
         spec = _sandbox.spec_for(work, self.cat / "probe", read=[str(self.state / "runs" / ".probe")])
-        os.makedirs(self.state / "runs" / ".probe", exist_ok=True)
         self.assertIn("files: read outside", _sandbox.selftest(spec, str(self.state)))
         spec = _sandbox.spec_for(work, self.cat / "probe")
         self.assertEqual(_sandbox.selftest(spec, str(self.state)), [])
