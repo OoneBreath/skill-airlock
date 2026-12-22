@@ -39,13 +39,13 @@ Ordered by what makes the tool useful soonest. Versions are targets, not promise
 - [x] What the audit did not read is listed (`not_scanned`); remote-package instructions in prose are flagged
 - [x] Semantic review by a fresh, Read-only subagent (`review-pack` / `review-check`); it can only raise the verdict
 - [x] Accepted findings, pinned to their content (`airlock accept`), for tools that legitimately trip the audit
-- [~] Decision log: who approved which skill, at which commit and audit verdict, for how long, and
+- [x] Decision log: who approved which skill, at which commit and audit verdict, for how long, and
       when and why it was vented. `decisions.jsonl` records every accept, revoke, dock (commit,
-      verdict, mode, expiry, forced), update (from/to commit, new finding ids, forced) and vent
-      (expired or by hand); still missing: a command to read it
+      verdict, mode, expiry, forced), update (from/to commit, new finding ids, forced), vent
+      (expired or by hand), run, trust and block; `airlock log` reads it
 - [ ] Profiles: a named set of skills per project or kind of work, switched in one command
 - [ ] Plugin and built-in skills in `budget`
-- [ ] Usage counts per skill in `budget` (not just last use)
+- [x] Usage counts per skill in `budget` (not just last use)
 
 ## v0.5: learn from use
 
@@ -59,8 +59,9 @@ Ordered by what makes the tool useful soonest. Versions are targets, not promise
       but macOS enforces no memory limit, so "all controls or refuse" refuses there today. Options: a
       memory watchdog, or an explicit opt-out of that one control
 
-- [ ] Local ratings ledger: "worked 24×, failed 2×" per skill and task type, no central server;
-      optionally mirrored into Project Brain so the agent knows what to rent next time
+- [x] Local ratings ledger: "worked 24×, failed 2×" per skill and task type, no central server
+      (`airlock rate`, `airlock ratings`); `find` shows it and ranks by it a little; a skill that
+      asks to be rated is flagged. Project Brain can keep `ratings --json` in a project's memory
 - [ ] Gap detection: a task you repeat that no skill covers, with an offer to draft one
 - [ ] Fork & adapt: a local copy tuned to you, tracking upstream so updates still show a diff
 - [ ] More agents: Gemini CLI, Cursor, Copilot, OpenCode, …, after checking each one's docs

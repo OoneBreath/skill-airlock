@@ -180,7 +180,7 @@ class AuditRules(unittest.TestCase):
     def test_auditor_does_not_flag_itself(self):
         r = _audit.audit(SKILL)
         self.assertEqual(r["counts"]["high"], 0, r["findings"])
-        self.assertEqual({f["file"] for f in r["findings"] if f["rule"] == "self"}, {"_audit.py", "airlock", "_sandbox.py"})
+        self.assertEqual({f["file"] for f in r["findings"] if f["rule"] == "self"}, {"_audit.py", "airlock", "_sandbox.py", "SKILL.md"})
 
     def test_frontmatter_folded_description(self):
         meta, start = _audit.parse_frontmatter("---\nname: x\ndescription: >-\n  first line\n  second line\n---\nbody\n")
