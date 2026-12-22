@@ -25,14 +25,14 @@ Ordered by what makes the tool useful soonest. Versions are targets, not promise
 - [x] Files `SKILL.md` runs are audited as scripts, whatever their name
 - [x] CI on Ubuntu and macOS, Python 3.9 and 3.12
 
-## v0.3: keep it under control
+## v0.3–v0.4: keep it under control
 
 - [x] Machine-readable audit report: `inspect --json`, `audit --json`, [docs/audit-schema.json](docs/audit-schema.json),
       stable finding ids (the base for `update`, accepted findings and the decision log)
-- [x] `airlock update`: show the diff against the pinned commit and **what the audit says now that it
+- [x] `airlock update` (0.4.0): show the diff against the pinned commit and **what the audit says now that it
       didn't before** (e.g. "new network access in scripts/sync.sh"); installs only on `--apply`, exactly
       the copy the report showed
-- [x] Trust list and block list (`airlock trust` / `airlock block`: source, owner, repo, folder, skill,
+- [x] Trust list and block list (0.4.0; `airlock trust` / `airlock block`: source, owner, repo, folder, skill,
       commit, exact tree). A skill with scripts no trust entry matches is REVIEW at least, whatever the
       static rules find: they can be evaded. Blocked skills are never used or docked, even with `--force`
 - [x] Skills inside plugins: the plugin's hooks, MCP servers and hook scripts are audited with the skill
@@ -47,7 +47,7 @@ Ordered by what makes the tool useful soonest. Versions are targets, not promise
 - [ ] Plugin and built-in skills in `budget`
 - [ ] Usage counts per skill in `budget` (not just last use)
 
-## v0.4: learn from use
+## v0.5: learn from use
 
 - [ ] Sandboxed runs of a skill's bundled scripts, only where the OS really enforces it (no network,
       empty environment, read-only skill and toolchain, writes only in a fresh work dir, no access to
