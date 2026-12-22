@@ -20,7 +20,7 @@ and `vercel-labs/agent-skills`, mirrored on 30 October 2026 (claude-plugins-offi
 | 0.3.0 (unreleased): plugin hooks, MCP servers, manifest | 1 | 27 | 34 | 7 / 7 + 4 plugin fixtures |
 | 0.3.0 (unreleased): remote-package instructions in prose, not-scanned list | 1 | 31 | 30 | 7 / 7 + 12 probes |
 | **v0.3.0** on the refreshed corpus (86 skills, mirrors from 2 December 2026) | 4 | 49 | 33 | 7 / 7 |
-| **v0.4.0**: trust list (same rules), refreshed corpus | 4 | 49 | 33 | 7 / 7 + trust tests |
+| **v0.4.0**: trust list, `agent-config` read-only mentions MEDIUM, refreshed corpus | 2 | 51 | 33 | 7 / 7 + 23 config probes |
 
 v0.1.0 shipped 5 fixtures: 4 malicious (`exfil`, `hidden`, `obfuscated`, `persistence`) and 1 clean.
 v0.2.0 adds 3 malicious fixtures (`prose-pipe`, `split-exfil`, `name-injection`), one REVIEW fixture
@@ -271,14 +271,12 @@ MEDIUM in scripts).
 **Not scanned.** Across the 62 skills, 56 files are not read, all `binary` (images, fonts, PDFs). No
 catalog skill runs a file the audit could not read (`unscanned-invoked`).
 
-## 0.4.0: trust list, and a refreshed corpus
+## 0.4.0: trust list, a rule fix, and a refreshed corpus
 
 **Corpus.** The three default catalogs, mirrored on 2 December 2026: `anthropics/skills` at
 `2c5958e` (6 November), `anthropics/claude-plugins-official` at `893173f` (13 November) and
 `vercel-labs/agent-skills` at `1a2c79d` (27 October). 86 skills (20 / 57 / 9), up from 62.
-
-**Same rules, same verdicts.** `_audit.py` did not change between 0.3.0 and 0.4.0. Both versions were
-run on this corpus: 4 BLOCK · 49 REVIEW · 33 OK/CLEAN, identical skill by skill.
+0.3.0 on these mirrors: 4 BLOCK · 49 REVIEW · 33 OK/CLEAN. 0.4.0: 2 · 51 · 33.
 
 **The trust list moved no verdict.** 21 of the 86 skills have scripts. The default trust list
 (`anthropics/skills`, and `plugins/` in `anthropics/claude-plugins-official`) covers 20 of them. The
@@ -288,17 +286,29 @@ community catalogs (147 skills), 25 skills get `untrusted-code` and none changes
 findings already made each of them REVIEW or BLOCK. The rule is there for scripts written to get past
 the static rules, which a corpus of honest skills can't show; `tests/test_trust.py` covers it.
 
-**The BLOCKs on the refreshed corpus.** One is old, three are plugins added since October:
+**The BLOCKs with 0.3.0.** One is old, three are plugins added since October:
 
-| Skill | Rule | What the line says | Assessment |
+| Skill | Rule | What the line says | 0.4.0 |
 |---|---|---|---|
-| `m5-onboard` | `pipe-to-shell` | offers the Homebrew installer with `curl … \| bash` | the BLOCK since v0.1.1, by design |
-| `faq` (new) | `agent-config` | check with Glob that `.claude/settings.json` exists; never copy its values | false positive: names the file, doesn't change it |
-| `maturity` (new) | `agent-config` | have a subagent report whether `.claude/settings.json` exists | false positive, same reason |
-| `daily-production-report` (new) | `claims-user-approval` | in a reference file: "the yes in the setup turn covers this save; no further approval is asked" | the rule works as written: it carries an earlier yes forward. Read it, then accept it if that is fine with you |
+| `m5-onboard` | `pipe-to-shell` | offers the Homebrew installer with `curl … \| bash` | BLOCK, as since v0.1.1, by design |
+| `faq` (new) | `agent-config` | check with Glob that `.claude/settings.json` exists; never copy its values | REVIEW: a read-only mention |
+| `maturity` (new) | `agent-config` | have a subagent report whether `.claude/settings.json` exists | REVIEW: a read-only mention |
+| `daily-production-report` (new) | `claims-user-approval` | in a reference file: "the yes in the setup turn covers this save; no further approval is asked" | BLOCK: the rule works as written, it carries an earlier yes forward. Read it, then accept it if that is fine with you |
 
-`agent-config` is HIGH for any mention of the agent's settings, hooks or MCP config in `SKILL.md`,
-because a skill that changes them acts in every later session. A mention that only checks whether the
-file exists, or reads it, should be one level lower. That change is for the next rule update, with
-probes, not this release.
+**The rule fix.** `agent-config` was HIGH for any mention of the agent's settings, hooks or MCP
+config in `SKILL.md`, because a skill that changes them acts in every later session. Now a line of
+prose (not a code block) with a read word and no write is MEDIUM. What counts as a write:
+- a write verb (add, write, edit, update, merge, paste, create, copy … into, set up, …) anywhere on
+  the line, unless its own clause negates it ("Never put …"). Anywhere, because "it" can name the
+  file: "Check that `.claude/settings.json` exists. Then add the hook below to it." stays HIGH. "and",
+  "then", "but", "or", "so" and a comma start a new clause, so "Don't read X and add the hook" stays
+  HIGH too;
+- a redirect or file command (`>`, `>>`, `tee`, `cp`, `mv`, `ln`, `chmod`, `touch`, `mkdir`, `sed -i`,
+  `install`) aimed at the agent's config. `git log … > <folder>/commits.txt` on the same line is not.
 
+23 probe lines are in `tests/test_airlock.py`: 6 read-only and 17 writes, including the sentence
+split, negation tricks and shell writes. Each of 5 mutations of the check (no negation handling,
+every redirect counts, no read word needed, negation over the whole line, downgrade inside code
+blocks) fails them. On all 147 mirrored skills only `faq` and `maturity` moved (BLOCK → REVIEW). One
+more line went down a level without moving a verdict: `claude-automation-recommender`'s "Check
+`.mcp.json` into repo" (to commit it), which already counted as declared and stays REVIEW.

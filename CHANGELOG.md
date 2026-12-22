@@ -7,12 +7,14 @@ Released 22 December 2026. What changed:
   about the new version, and installs exactly the copy it showed, only when you say so;
 - a trust list and a block list: scripts from a source nobody vouched for are REVIEW at least, and
   a skill you blocked is never used or docked, `--force` or not;
-- the decision log records every dock, update, vent, trust and block change.
+- the decision log records every dock, update, vent, trust and block change;
+- a SKILL.md line that only checks or reads the agent's config is no longer BLOCK.
 
-The audit rules are unchanged, so on the three public catalogs (86 skills, mirrors from 2 December
-2026) 0.4.0 gives the same verdicts as 0.3.0: 4 BLOCK, 49 REVIEW, 33 OK/CLEAN. The trust list moved
-none of them: the one default-catalog skill with untrusted scripts was already REVIEW. All 7 malicious
-fixtures stay BLOCK. 111 tests. Sandboxed script runs are still on the roadmap.
+On the three public catalogs (86 skills, mirrors from 2 December 2026): 2 BLOCK, 51 REVIEW, 33
+OK/CLEAN, from 4 / 49 / 33 with 0.3.0 on the same mirrors. The two that moved are the `agent-config`
+false positives (`faq`, `maturity`). The trust list moved none: the one default-catalog skill with
+untrusted scripts was already REVIEW. All 7 malicious fixtures stay BLOCK. 114 tests. Sandboxed script
+runs are still on the roadmap.
 
 
 - **`airlock update`: what changed in a docked skill, and what the audit says now.** After `airlock sync`,

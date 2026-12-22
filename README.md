@@ -168,11 +168,12 @@ October 2026): 1 BLOCK, 31 REVIEW, 30 CLEAN or OK. The REVIEW skills really do o
 Homebrew installer with `curl … | bash`: a real download-and-run instruction, blocked by design, and
 yours to override after reading it. All 7 malicious test fixtures are blocked.
 
-**Refreshed for v0.4.0:** the three catalogs have grown to 86 skills (mirrors from 2 December 2026).
-On them 0.4.0 gives exactly what 0.3.0 gives, 4 BLOCK, 49 REVIEW and 33 CLEAN or OK: the audit rules
-did not change and the trust list moved no verdict. The three new BLOCKs are plugins added to the
-official marketplace since October; two of them look like false positives of one rule, to be fixed
-next. Details in [docs/calibration.md](docs/calibration.md#040-trust-list-and-a-refreshed-corpus).
+**Refreshed for v0.4.0:** the three catalogs have grown to 86 skills (mirrors from 2 December 2026):
+2 BLOCK, 51 REVIEW, 33 CLEAN or OK. 0.3.0 gives 4 BLOCK on the same mirrors: two plugins added to the
+official marketplace since October were BLOCK only for checking that `.claude/settings.json` exists,
+which 0.4.0 makes REVIEW. Besides the Homebrew installer above, the other BLOCK is a reference file
+that carries an earlier yes forward ("no further approval is asked"): yours to read and accept. The
+trust list moved no verdict. Details in [docs/calibration.md](docs/calibration.md#040-trust-list-a-rule-fix-and-a-refreshed-corpus).
 
 v0.2.0 is the audit after two independent reviews. The first found three bypasses: download-and-run
 in `SKILL.md` prose, exfiltration split across two scripts behind generic description words, and
