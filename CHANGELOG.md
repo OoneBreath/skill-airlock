@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **`airlock update`: what changed in a docked skill, and what the audit says now.** After `airlock sync`,
+  `airlock update` gives one line per docked skill (up to date, CHANGED, or unavailable).
+  `airlock update <name>` stages the source's new version and reports changed/added/removed files with
+  `+/−` lines (full diff saved next to it), the findings that are **new**, the ones that are gone,
+  acceptances that no longer match, and the verdict before → after. `--json` prints the same report.
+  - **New means new in the skill.** The docked copy and the new version are both audited with today's
+    rules and compared by finding id, so a line that only moved isn't new, and findings that appear only
+    because airlock's rules changed since the dock are counted separately.
+  - **Applying.** `airlock update <name> --apply` installs exactly the staged copy the report showed
+    (hash-checked), keeping mode, agents and expiry. BLOCK needs `--force`, as with `dock`. An installed
+    copy edited by hand is never overwritten. A skill that renamed itself upstream is named, not
+    installed under the old name.
+  - **Plugins.** The plugin's hooks, MCP config and hook scripts are compared too; `lock.json` now
+    records the plugin's file hashes and the skill's origin (locks from 0.3 still work).
+- **Decision log.** `decisions.jsonl` now also records every dock, update and vent, with commit,
+  verdict, mode, expiry and whether `--force` overrode a BLOCK.
+
 ## 0.3.0: findings you can act on
 
 Released 9 November 2026. What changed:

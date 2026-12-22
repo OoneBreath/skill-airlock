@@ -29,8 +29,9 @@ Ordered by what makes the tool useful soonest. Versions are targets, not promise
 
 - [x] Machine-readable audit report: `inspect --json`, `audit --json`, [docs/audit-schema.json](docs/audit-schema.json),
       stable finding ids (the base for `update`, accepted findings and the decision log)
-- [ ] `airlock update`: show the diff against the pinned commit and **what the audit says now that it
-      didn't before** (e.g. "new network access in scripts/sync.sh"); ask before applying
+- [x] `airlock update`: show the diff against the pinned commit and **what the audit says now that it
+      didn't before** (e.g. "new network access in scripts/sync.sh"); installs only on `--apply`, exactly
+      the copy the report showed
 - [ ] Trust list and blocklist (authors, repos, specific commits). A skill with scripts from a source
       that isn't on the trust list is REVIEW at least, whatever the static rules find: they can be evaded
 - [x] Skills inside plugins: the plugin's hooks, MCP servers and hook scripts are audited with the skill
@@ -38,8 +39,9 @@ Ordered by what makes the tool useful soonest. Versions are targets, not promise
 - [x] Semantic review by a fresh, Read-only subagent (`review-pack` / `review-check`); it can only raise the verdict
 - [x] Accepted findings, pinned to their content (`airlock accept`), for tools that legitimately trip the audit
 - [~] Decision log: who approved which skill, at which commit and audit verdict, for how long, and
-      when and why it was vented. Started: `decisions.jsonl` records every accept/revoke; `lock.json`
-      records the install side
+      when and why it was vented. `decisions.jsonl` records every accept, revoke, dock (commit,
+      verdict, mode, expiry, forced), update (from/to commit, new finding ids, forced) and vent
+      (expired or by hand); still missing: a command to read it
 - [ ] Profiles: a named set of skills per project or kind of work, switched in one command
 - [ ] Plugin and built-in skills in `budget`
 - [ ] Usage counts per skill in `budget` (not just last use)
