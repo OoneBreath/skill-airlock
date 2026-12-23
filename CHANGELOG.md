@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **`airlock run` on macOS.** Seatbelt (`sandbox-exec`) with a profile generated for each run: the
+  script reads only the toolchain, the skill and `--read` paths, writes only its work dir, has no
+  network and can't start other programs or signal anything but itself. macOS enforces no memory
+  limit, so a watchdog kills the script above `--mem` (checked every 50 ms). The probe before each
+  run also tries to fork and to signal airlock. Scripts that start other programs fail there.
+- **A stronger probe on both systems.** It sends UDP to a bound port, and airlock puts a canary in its
+  own environment that must not reach the script.
+
 ## 0.5.0: run a skill's scripts where they can't reach you, and remember what worked
 
 Released 22 December 2026. What changed:

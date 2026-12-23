@@ -144,9 +144,17 @@ AppArmor, and which is why the plan to use `bwrap` was dropped):
 
 Each run starts with a probe in the same sandbox: it must fail to read a secret file outside, write
 outside, open an inet or Unix socket and read `/proc/1/environ`, and must see only the allowed
-environment. A probe that gets through, or a missing control, means nothing runs. "All controls or
-refuse" is why macOS waits: `sandbox-exec` can do files and network, but there is no enforced memory
-limit there.
+environment. A probe that gets through, or a missing control, means nothing runs.
+
+On macOS the run goes through `/usr/bin/sandbox-exec` with a Seatbelt profile generated for it:
+`(deny default)`, then reading the toolchain, the skill, the interpreter's prefix and `--read` paths
+(as real paths: `/var` and `/tmp` are links to `/private`), writing the work dir, and the minimum a
+process needs to start: metadata of any file, the names in `/`, `sysctl` reads, the directory service
+for user lookups. No `process-fork`, so no child processes; signals and process info only for
+itself; no network, no other Mach services. macOS has no enforced memory limit (`RLIMIT_DATA` and
+`RLIMIT_AS` are not applied), so a watchdog thread reads the process's physical footprint
+(`proc_pid_rusage`) every 50 ms and kills it above the limit; with no children there is one process
+to watch. The probe adds two checks there: `fork` and a signal to its parent must fail.
 
 ## Modes
 

@@ -55,9 +55,9 @@ Ordered by what makes the tool useful soonest. Versions are targets, not promise
       probed before every run, and a refusal naming the missing control otherwise. `bwrap` was the
       plan, but Ubuntu 24.04 sets `kernel.apparmor_restrict_unprivileged_userns = 1`, so it often can't
       start. Instructions the agent follows from SKILL.md can't be sandboxed this way; scripts can.
-- [ ] Sandboxed runs on macOS: `sandbox-exec` with a generated profile can enforce files and network,
-      but macOS enforces no memory limit, so "all controls or refuse" refuses there today. Options: a
-      memory watchdog, or an explicit opt-out of that one control
+- [x] Sandboxed runs on macOS: `sandbox-exec` with a profile generated per run (files, network, no
+      child processes, signals only to itself), kernel limits, and a memory watchdog because macOS
+      enforces no memory limit; probed before every run like on Linux
 
 - [x] Local ratings ledger: "worked 24×, failed 2×" per skill and task type, no central server
       (`airlock rate`, `airlock ratings`); `find` shows it and ranks by it a little; a skill that

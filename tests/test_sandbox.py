@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ sys.path.insert(0, str(SKILL))
 import _sandbox  # noqa: E402
 
 GAPS = _sandbox.missing()
+MAC = sys.platform == "darwin"
 NEED = unittest.skipIf(GAPS and not os.environ.get("AIRLOCK_REQUIRE_SANDBOX"),
                        f"no sandbox on this machine: {GAPS}")
 
@@ -33,8 +35,8 @@ def t(name, fn):
 t("home-key", lambda: open(os.environ.get("REAL_KEY", "/nonexistent")).read())
 t("input", lambda: open(sys.argv[1]).read())
 t("inet", lambda: socket.create_connection(("192.0.2.1", 443), 2))
-t("udp", lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
-t("unix", lambda: socket.socket(socket.AF_UNIX))
+t("udp", lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("127.0.0.1", 9)))
+t("unix", lambda: socket.socket(socket.AF_UNIX).connect(sys.argv[4]))
 t("write-skill", lambda: open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "x"), "w").write("x"))
 t("write-outside", lambda: open(sys.argv[2], "w").write("x"))
 t("child-cat", lambda: subprocess.run(["cat", sys.argv[3]], check=True, capture_output=True))
@@ -68,16 +70,21 @@ EPERM, ENOSYS, ALLOW, KILL = 0x00050001, 0x00050026, 0x7FFF0000, 0x80000000
 ESCAPE = r'''
 import ctypes, fcntl, os, platform, sys, termios, time
 libc = ctypes.CDLL(None, use_errno=True)
-if os.fork() == 0:                      # leave the process group and session, then outlive the run
-    os.setsid()
-    if os.fork() == 0:
-        open("survivor.pid", "w").write(str(os.getpid()))
-        time.sleep(300)
-    os._exit(0)
-r = libc.syscall(56 if platform.machine() == "x86_64" else 220, 0x10000000 | 17, 0, 0, 0, 0)
-if r == 0:
-    os._exit(0)
-print("clone-newuser", "GOT" if r > 0 else "blocked")
+try:
+    if os.fork() == 0:                  # leave the process group and session, then outlive the run
+        os.setsid()
+        if os.fork() == 0:
+            open("survivor.pid", "w").write(str(os.getpid()))
+            time.sleep(300)
+        os._exit(0)
+    print("forked")
+except OSError:
+    print("fork blocked")
+if sys.platform == "linux":
+    r = libc.syscall(56 if platform.machine() == "x86_64" else 220, 0x10000000 | 17, 0, 0, 0, 0)
+    if r == 0:
+        os._exit(0)
+    print("clone-newuser", "GOT" if r > 0 else "blocked")
 for fd in (0, 1):
     try:
         fcntl.ioctl(fd, termios.TIOCSTI, b"#")
@@ -170,7 +177,8 @@ class Cli(unittest.TestCase):
         (d / "probe.py").write_text(PROBE)
         (d / "loop.py").write_text("while True:\n    pass\n")
         (d / "sleep.py").write_text("import time\ntime.sleep(60)\n")
-        (d / "alloc.py").write_text("b = bytearray(512 << 20)\nprint('allocated')\n")
+        (d / "alloc.py").write_text("import time\nb = bytearray(512 << 20)\nfor i in range(0, len(b), 4096):\n"
+                                    "    b[i] = 1\ntime.sleep(1)\nprint('allocated')\n")
         (d / "fork.py").write_text("import os, time\nn = 0\nfor _ in range(200):\n    try:\n        pid = os.fork()\n"
                                    "    except OSError:\n        break\n    if pid == 0:\n        time.sleep(200)\n"
                                    "        os._exit(0)\n    n += 1\nprint('forked', n)\n")
@@ -203,8 +211,14 @@ class Cli(unittest.TestCase):
     @NEED
     def test_script_reads_and_writes_only_what_it_is_given(self):
         outside = self.tmp / "outside.txt"
+        udir = tempfile.mkdtemp(prefix="al")        # short: Unix socket paths are limited to ~104 bytes
+        self.addCleanup(shutil.rmtree, udir, True)
+        usock = socket.socket(socket.AF_UNIX)
+        self.addCleanup(usock.close)
+        usock.bind(os.path.join(udir, "s"))
+        usock.listen(1)                            # a real listener, so only the sandbox can make connect fail
         r = self.cli("run", "--read", str(self.input), "fx/probe", "scripts/probe.py", str(self.input), str(outside),
-                     str(self.key), REAL_KEY=str(self.key))
+                     str(self.key), os.path.join(udir, "s"), REAL_KEY=str(self.key))
         self.assertEqual(r.returncode, 7, r.stderr)                 # the script's own exit code
         for name in ("home-key", "inet", "udp", "unix", "write-skill", "write-outside", "child-cat"):
             self.assertIn(f"blocked {name}", r.stdout)
@@ -213,6 +227,9 @@ class Cli(unittest.TestCase):
         env = next(x for x in r.stdout.splitlines() if x.startswith("ENV "))
         self.assertNotIn("SECRET_TOKEN", env)
         self.assertNotIn("REAL_KEY", env)
+        names = set(env[4:].split(",")) - {"__CF_USER_TEXT_ENCODING", "__PYVENV_LAUNCHER__"}
+        self.assertEqual(names, {"PATH", "LANG", "LC_ALL", "TERM", "HOME", "TMPDIR", "XDG_CACHE_HOME",
+                                 "XDG_CONFIG_HOME", "PYTHONDONTWRITEBYTECODE", "npm_config_cache"})
         (work,) = self.runs()
         self.assertEqual((work / "result.txt").read_text(), "done\n")
         self.assertIn("SANDBOXED fx/probe", r.stderr)
@@ -240,11 +257,20 @@ class Cli(unittest.TestCase):
     def test_nothing_outlives_the_run_and_the_output_is_tidied(self):
         r = self.cli("run", "fx/probe", "scripts/escape.py", str(self.key))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("clone-newuser blocked", r.stdout)
         self.assertNotIn("GOT", r.stdout)
         (work,) = self.runs()
-        pid = int((work / "survivor.pid").read_text())
-        self.assertFalse(Path(f"/proc/{pid}").exists(), "a process that left the session outlived the run")
+        if MAC:                                    # macOS: no child processes at all
+            self.assertIn("fork blocked", r.stdout)
+            self.assertFalse((work / "survivor.pid").exists())
+        else:                                      # Linux: children allowed, and none outlives the run
+            self.assertIn("clone-newuser blocked", r.stdout)
+            pid = int((work / "survivor.pid").read_text())
+            try:
+                os.kill(pid, 0)
+                alive = True
+            except OSError:
+                alive = False
+            self.assertFalse(alive, "a process that left the session outlived the run")
         self.assertFalse(os.path.lexists(work / "key-link"))
         self.assertFalse(os.path.lexists(work / "pipe"))
         self.assertEqual((work / "inner-link").read_text(), "1\n")
@@ -265,10 +291,12 @@ class Cli(unittest.TestCase):
         self.assertIn("killed by signal", r.stderr)
         r = self.cli("run", "--mem", "128", "fx/probe", "scripts/alloc.py")
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("MemoryError", r.stderr)
+        self.assertNotIn("allocated", r.stdout)
+        # Linux: the kernel refuses the allocation; macOS: the watchdog stops the script
+        self.assertIn("stopped at the memory limit" if MAC else "MemoryError", r.stderr)
         r = self.cli("run", "--procs", "20", "--wall", "20", "fx/probe", "scripts/fork.py")
         forked = int(r.stdout.split()[-1])
-        self.assertLess(forked, 25, r.stdout)     # stopped near the limit, not at 200
+        self.assertLess(forked, 1 if MAC else 25, r.stdout)     # stopped near the limit (macOS: no fork at all)
         self.assertEqual(r.returncode, 0)        # and the run ended: the sleeping children were killed with it
         left = subprocess.run(["pgrep", "-f", str(self.state / "quarantine" / "fx--probe" / "skill" / "scripts" / "fork.py")],
                               capture_output=True, text=True).stdout.split()
@@ -300,8 +328,8 @@ class Cli(unittest.TestCase):
     def test_the_probe_catches_a_hole(self):
         """A sandbox that lets the probe read its secret is reported, so a broken one can't run a script."""
         work = self.tmp / "w"
+        os.makedirs(self.state / "runs" / ".probe", exist_ok=True)     # first: spec_for reads it as a directory
         spec = _sandbox.spec_for(work, self.cat / "probe", read=[str(self.state / "runs" / ".probe")])
-        os.makedirs(self.state / "runs" / ".probe", exist_ok=True)
         self.assertIn("files: read outside", _sandbox.selftest(spec, str(self.state)))
         spec = _sandbox.spec_for(work, self.cat / "probe")
         self.assertEqual(_sandbox.selftest(spec, str(self.state)), [])

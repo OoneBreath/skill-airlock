@@ -993,13 +993,18 @@ def cmd_run(args):
     lim = spec["limits"]
     sid, sname = clean(m["id"], 120), clean(args.script, 120)
     note = sys.stderr
-    print(f"airlock: SANDBOXED {sid} {sname} (audit {m['verdict']}): files, network, syscalls, environment and "
-          f"limits enforced and checked by a probe", file=note)
+    rows = _sandbox.controls()
+    held = [n for n, ok, _ in rows if ok and n != "signals"]
+    print(f"airlock: SANDBOXED {sid} {sname} (audit {m['verdict']}): {', '.join(held[:-1])} and {held[-1]} "
+          f"enforced and checked by a probe", file=note)
     print(f"airlock:   reads only the toolchain, the skill{', ' + ', '.join(clean(x, 80) for x in args.read) if args.read else ''}"
           f"{''.join(', ' + clean(t, 80) for t in tools)}; writes only {spec['cwd']}; no network", file=note)
-    print(f"airlock:   limits: CPU {lim['cpu']}s, wall {lim['wall']}s, memory {lim['mem_mb']} MB, "
-          f"{lim['procs']} more processes/threads, files up to {lim['fsize_mb']} MB", file=note)
-    if not dict((n, ok) for n, ok, _ in _sandbox.controls()).get("signals"):
+    mac = sys.platform == "darwin"
+    print(f"airlock:   limits: CPU {lim['cpu']}s, wall {lim['wall']}s, memory {lim['mem_mb']} MB"
+          + (" (watchdog)" if mac else "") + ", "
+          + ("no child processes" if mac else f"{lim['procs']} more processes/threads")
+          + f", files up to {lim['fsize_mb']} MB", file=note)
+    if not dict((n, ok) for n, ok, _ in rows).get("signals"):
         print("airlock:   not isolated on this kernel: signals to your other processes", file=note)
     note.flush()
     try:
@@ -1007,8 +1012,9 @@ def cmd_run(args):
     except RuntimeError as e:
         raise Fail(f"{e}. Nothing ran.")
     removed = _sandbox.tidy(spec["cwd"])
-    status = "stopped at the wall-clock limit" if timed_out else (
-        f"killed by signal {-rc}" if rc < 0 else f"exit {rc}")
+    status = ("stopped at the wall-clock limit" if timed_out else
+              f"stopped at the memory limit ({lim['mem_mb']} MB)" if spec.get("stopped_for") == "memory" else
+              f"killed by signal {-rc}" if rc < 0 else f"exit {rc}")
     made = sorted(x.name for x in Path(spec["cwd"]).iterdir()
                   if not (x.name in ("home", "tmp", "cache", "config") and x.is_dir() and not any(x.iterdir())))
     print(f"airlock: {status}. Work dir: {spec['cwd']}"
