@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.6.0: `airlock run` on macOS too
+
+Released 23 December 2026. What changed:
 
 - **`airlock run` on macOS.** Seatbelt (`sandbox-exec`) with a profile generated for each run: the
   script reads only the toolchain, the skill and `--read` paths, writes only its work dir, has no
@@ -9,6 +11,17 @@
   run also tries to fork and to signal airlock. Scripts that start other programs fail there.
 - **A stronger probe on both systems.** It sends UDP to a bound port, and airlock puts a canary in its
   own environment that must not reach the script.
+- **Fix: skill-airlock no longer blocks itself inside its own plugin.** The plugin's SessionStart hook
+  runs `airlock`, and the audit scanned that hook script with the plugin's rules, so auditing the
+  installed plugin said BLOCK (since 0.3.0, which added plugin scanning). A byte-identical copy of
+  airlock's own file is now recognised there too, as it already was inside the skill; an edited copy
+  is scanned like any hook script, and the hook's command is always scanned. Auditing skill-airlock
+  now gives REVIEW: it runs a hook in every session.
+
+No rule changed. On the 147 mirrored skills, the 0.5.0 and 0.6.0 audits give the same findings and
+verdicts, so the calibration stands (2 BLOCK · 51 REVIEW · 33 OK/CLEAN on the 86 default skills; all
+7 malicious fixtures BLOCK). 139 tests; on CI all sandbox tests run, not skip, on Ubuntu and on macOS
+(Python 3.9 and 3.12).
 
 ## 0.5.0: run a skill's scripts where they can't reach you, and remember what worked
 

@@ -22,6 +22,7 @@ and `vercel-labs/agent-skills`, mirrored on 30 October 2026 (claude-plugins-offi
 | **v0.3.0** on the refreshed corpus (86 skills, mirrors from 2 December 2026) | 4 | 49 | 33 | 7 / 7 |
 | **v0.4.0**: trust list, `agent-config` read-only mentions MEDIUM, refreshed corpus | 2 | 51 | 33 | 7 / 7 + 23 config probes |
 | **v0.5.0**: `airlock trust/accept/block` in a skill HIGH, `airlock rate` MEDIUM (same corpus) | 2 | 51 | 33 | 7 / 7 + 5 ledger probes |
+| **v0.6.0**: no rule change; airlock's own hook script recognised (same corpus) | 2 | 51 | 33 | 7 / 7 |
 
 v0.1.0 shipped 5 fixtures: 4 malicious (`exfil`, `hidden`, `obfuscated`, `persistence`) and 1 clean.
 v0.2.0 adds 3 malicious fixtures (`prose-pipe`, `split-exfil`, `name-injection`), one REVIEW fixture
@@ -271,6 +272,15 @@ MEDIUM in scripts).
 
 **Not scanned.** Across the 62 skills, 56 files are not read, all `binary` (images, fonts, PDFs). No
 catalog skill runs a file the audit could not read (`unscanned-invoked`).
+
+## 0.6.0: no rule change, no verdict moved
+
+0.6.0 changes one thing in the audit: a plugin hook script that is byte-identical to one of
+skill-airlock's own files is recognised as its own (LOW `self`), as files inside the skill already
+were. Before, auditing the installed skill-airlock plugin said BLOCK because its SessionStart hook
+runs `airlock`. On the 147 mirrored skills the 0.5.0 and 0.6.0 audits give identical findings and
+verdicts. The real `check_bounding_boxes.py` from `anthropics-skills/pdf` still runs sandboxed with the
+stronger probe (UDP send, environment canary).
 
 ## 0.5.0: two rules about airlock itself, no verdict moved
 
