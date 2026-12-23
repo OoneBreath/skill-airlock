@@ -819,9 +819,17 @@ def audit(root, plugin_root=None):
             full = os.path.join(plugin_root, script)
             if not os.path.isfile(full) or os.path.islink(full):
                 continue
+            digest = hashlib.sha256()
             with open(full, "rb") as fh:
-                text = fh.read(MAX_BYTES).decode("utf-8", errors="replace")
+                head = fh.read(MAX_BYTES)
+                digest.update(head)
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    digest.update(chunk)
             rel = "plugin/" + script
+            if digest.hexdigest() in _self_hashes():   # skill-airlock's own hook script; its command is still scanned
+                add(LOW, "self", rel, 0, script, "skill-airlock's own file (byte-identical); not scanned")
+                continue
+            text = head.decode("utf-8", errors="replace")
             for no, line in enumerate(text.splitlines(), 1):
                 scan = line[:MAX_LINE]
                 comment = _is_comment(scan)
