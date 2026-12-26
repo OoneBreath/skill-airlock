@@ -23,6 +23,7 @@ and `vercel-labs/agent-skills`, mirrored on 30 October 2026 (claude-plugins-offi
 | **v0.4.0**: trust list, `agent-config` read-only mentions MEDIUM, refreshed corpus | 2 | 51 | 33 | 7 / 7 + 23 config probes |
 | **v0.5.0**: `airlock trust/accept/block` in a skill HIGH, `airlock rate` MEDIUM (same corpus) | 2 | 51 | 33 | 7 / 7 + 5 ledger probes |
 | **v0.6.0**: no rule change; airlock's own hook script recognised (same corpus) | 2 | 51 | 33 | 7 / 7 |
+| **v0.7.0**: no rule change (same corpus) | 2 | 51 | 33 | 7 / 7 |
 
 v0.1.0 shipped 5 fixtures: 4 malicious (`exfil`, `hidden`, `obfuscated`, `persistence`) and 1 clean.
 v0.2.0 adds 3 malicious fixtures (`prose-pipe`, `split-exfil`, `name-injection`), one REVIEW fixture
@@ -272,6 +273,12 @@ MEDIUM in scripts).
 
 **Not scanned.** Across the 62 skills, 56 files are not read, all `binary` (images, fonts, PDFs). No
 catalog skill runs a file the audit could not read (`unscanned-invoked`).
+
+## 0.7.0: no rule change, no verdict moved
+
+0.7.0 adds `airlock gaps` and only one thing in the audit: the new file `_gaps.py` is recognised as
+airlock's own when byte-identical (LOW `self`), like its other files. On the 147 mirrored skills the
+0.6.0 and 0.7.0 audits give identical findings and verdicts.
 
 ## 0.6.0: no rule change, no verdict moved
 

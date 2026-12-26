@@ -1,11 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.7.0: what you keep repeating without a skill
+
+Released 26 December 2026. What changed:
 
 - **`airlock gaps`: what you repeat without a skill.** Compares the turns in your local Claude Code
   transcripts and lists sets of steps that came back together on three or more days, without a skill.
   It shows program, script and folder names only, never your messages or a command's arguments. `--draft ID name`
   writes a skeleton `SKILL.md` to fill in (nothing is installed), `--dismiss ID` hides a procedure.
+
+No rule changed. On the 147 mirrored skills, the 0.6.0 and 0.7.0 audits give the same findings and
+verdicts, so the calibration stands (2 BLOCK · 51 REVIEW · 33 OK/CLEAN on the 86 default skills; all
+7 malicious fixtures BLOCK). 157 tests.
 
 ## 0.6.0: `airlock run` on macOS too
 
