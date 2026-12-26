@@ -9,7 +9,8 @@ description: >-
   skill safe", "audit this skill", "audit my installed skills"), or wants to tidy installed
   skills ("which skills am I not using", "how much context do my skills cost", "remove
   temporary skills", "are there updates to my skills"), or wants to trust or block a skill
-  source ("trust this repo", "block this author").
+  source ("trust this repo", "block this author"), or asks what they keep repeating ("what do I do
+  over and over", "what should I make a skill for").
 ---
 
 # Skill Airlock
@@ -139,11 +140,25 @@ a skill's records when the user asks.
 - "What did I approve?" / "why is this installed?": `airlock log [skill]` reads the decision log
   (accept, dock, update, vent, run, trust, block), newest first.
 - "Which skills worked for me?": `airlock ratings`.
+- "What do I keep repeating?" / "what should be a skill?": see Gaps below.
 - "Trust this repo / author" or "block this skill / author": after the user names it, `airlock trust`
   or `airlock block` with `--repo owner/name`, `--owner name`, `--source id` (with `--path folder` to
   narrow it), `--skill id` (with `--commit` for one version), and `--reason "…"`. Read out what it now
   matches. With no flags it lists both lists. `airlock verify` reports docked skills that a block
   entry matches.
+
+## Gaps
+
+`airlock gaps` lists procedures that came back on several days without a skill, from the program names in
+local transcripts. Run it when the user asks, not on your own after every task.
+1. Say in plain words what each procedure seems to be. The steps are only names: if you can't tell, ask.
+   "An installed skill names most of these steps" means check that skill first; it may just need using.
+2. Look for an existing skill (sections 1-4). If none fits, offer to draft one for the procedure the user
+   picks; if they don't want it, `airlock gaps --dismiss <id>`.
+3. After a yes: `airlock gaps --draft <id> <name>` writes a skeleton. Fill in every TODO from the project's
+   own files and the user's answers, and test the commands you can. Never put secrets, tokens or
+   personal data in it, and don't copy text out of old transcripts.
+4. Show the user the finished draft, then `airlock inspect <draft folder>`, and dock it only after they agree.
 
 ## Update
 

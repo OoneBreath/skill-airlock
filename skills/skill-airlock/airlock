@@ -20,6 +20,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import _audit  # noqa: E402
+import _gaps  # noqa: E402
 import _review  # noqa: E402
 import _sandbox  # noqa: E402
 
@@ -1875,6 +1876,106 @@ def cmd_budget(args):
     print("Not counted yet: plugin skills and built-in skills.")
 
 
+# ---------- gaps: what you repeat without a skill ----------
+
+def load_dismissed():
+    path = STATE / "gaps.json"
+    try:
+        data = load_json(path, {"dismissed": []})
+        out = data["dismissed"]
+        if all(isinstance(d["id"], str) and isinstance(d["steps"], list) for d in out):
+            return out
+    except (ValueError, KeyError, TypeError):
+        pass
+    raise Fail(f"{path} is damaged: fix or delete it")
+
+
+def cmd_gaps(args):
+    dismissed = load_dismissed()
+    if args.restore:
+        keep = [d for d in dismissed if d["id"] != args.restore]
+        if len(keep) == len(dismissed):
+            raise Fail(f"no dismissed procedure '{clean(args.restore, 20)}' (`airlock gaps --all` lists them)")
+        save_json(STATE / "gaps.json", {"dismissed": keep})
+        print("Restored: `airlock gaps` can report it again.")
+        return
+    if args.min_days < 2:
+        raise Fail("--min-days must be at least 2: once is not a repetition")
+    skills, bundled = {}, set()
+    for _, d in installed_dirs():
+        parts = []
+        for f in sorted(d.rglob("*")):
+            if f.is_file() and f.suffix == ".md":
+                parts.append(f.read_text(encoding="utf-8", errors="replace"))
+            elif f.is_file() and (os.access(f, os.X_OK) or _gaps._SCRIPT.search(f.name)):
+                bundled.add(f.name)       # a skill's own tool: running it is using the skill
+        skills[d.name] = "\n".join(parts)
+    turns = _gaps.read_turns(TRANSCRIPTS, args.days, _names_in)
+    gaps = _gaps.find_gaps(turns, args.min_days, bundled=bundled)
+    for g in gaps:
+        g["similar_skills"] = sorted(n for n, text in skills.items() if _gaps.names_steps(text, g["steps"]) >= 0.6)
+        g["dismissed"] = any(_gaps.overlap(g["steps"], d["steps"]) >= 0.75 for d in dismissed)
+    if args.dismiss or args.draft:
+        ref = args.dismiss or args.draft[0]
+        g = next((g for g in gaps if g["id"] == ref), None)
+        if not g:
+            raise Fail(f"no procedure '{clean(ref, 20)}' (ids change when the pattern does: run `airlock gaps` again, "
+                       "with the same --days and --min-days)")
+        if args.dismiss:
+            if not g["dismissed"]:
+                save_json(STATE / "gaps.json", {"dismissed": dismissed + [
+                    {"id": g["id"], "steps": g["steps"], "ts": iso(now())}]})
+            print(f"Dismissed {g['id']}: not reported again (`airlock gaps --restore {g['id']}` undoes it).")
+            return
+        name = args.draft[1]
+        if not SAFE_NAME.fullmatch(name):
+            raise Fail("not a valid skill name: use letters, digits and hyphens, e.g. release-checklist")
+        dest = STATE / "drafts" / name
+        if dest.exists():
+            raise Fail(f"{dest} already exists: edit it, or pick another name")
+        if any((base / name).exists() for base in AGENTS.values()):
+            raise Fail(f"a skill called '{name}' is already installed: pick another name")
+        dest.mkdir(parents=True)
+        (dest / "SKILL.md").write_text(_gaps.draft_text(name, g), encoding="utf-8")
+        print(f"Draft: {dest / 'SKILL.md'} (nothing installed).\n"
+              f"Fill in every TODO, then `airlock inspect {dest}` and `airlock dock {name} --keep`.")
+        return
+    shown = [g for g in gaps if args.all or not (g["dismissed"] or g["used_skill"])]
+    if args.json:
+        print_json({"days": args.days, "turns": len(turns), "gaps": shown[: args.limit], "hidden": len(gaps) - len(shown)})
+        return
+    if not turns:
+        print(f"No Claude Code transcripts from the last {args.days} days in {TRANSCRIPTS}: nothing to compare.")
+        return
+    if not shown:
+        print(f"No repeated procedure without a skill in {len(turns)} turns of the last {args.days} days "
+              f"(on {args.min_days}+ different days).")
+    for g in shown[: args.limit]:
+        print(f"{g['id']}  {g['days']} days, {g['times']}× · last {g['last']}"
+              + (f" · in {', '.join(clean(p, 40) for p in g['projects'])}" if g["projects"] else ""))
+        print("    " + " → ".join(clean(s, 60) for s in g["steps"]))
+        if g["often_also"]:
+            print("    often also: " + ", ".join(clean(s, 60) for s in g["often_also"]))
+        if g["used_skill"]:
+            print(f"    already done with a skill: {clean(g['used_skill'], 60)}")
+        if g["similar_skills"]:
+            print("    an installed skill names most of these steps: " + ", ".join(clean(n, 60) for n in g["similar_skills"]))
+        if g["dismissed"]:
+            print("    dismissed by you")
+    if len(shown) > args.limit:
+        print(f"({len(shown) - args.limit} more: --limit)")
+    if len(gaps) > len(shown):
+        print(f"({len(gaps) - len(shown)} already done with a skill or dismissed: --all)")
+    if args.all:
+        current = {g["id"] for g in gaps}
+        for d in dismissed:
+            if d["id"] not in current:
+                print(f"{clean(d['id'], 20)}  dismissed: " + " → ".join(clean(str(s), 60) for s in d["steps"]))
+    if shown:
+        print("Look for a skill first (`airlock find …`). None fits: `airlock gaps --draft ID name`. "
+              "Not worth one: `airlock gaps --dismiss ID`.")
+
+
 # ---------- main ----------
 
 def main(argv=None):
@@ -2010,6 +2111,18 @@ def main(argv=None):
     s.add_argument("--days", type=int, default=30)
     s.add_argument("--overlap", type=float, default=0.4, help="shared-word ratio that counts as overlap")
     s.set_defaults(fn=cmd_budget)
+
+    s = sub.add_parser("gaps", help="procedures you repeat that no skill covers (local transcripts, program names only)")
+    s.add_argument("--days", type=int, default=90)
+    s.add_argument("--min-days", type=int, default=3, help="on how many different days it must have come back (default 3)")
+    s.add_argument("--limit", type=int, default=5)
+    s.add_argument("--all", action="store_true", help="also those done with a skill and those you dismissed")
+    s.add_argument("--json", action="store_true")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--draft", nargs=2, metavar=("ID", "NAME"), help="write a skeleton SKILL.md to fill in; installs nothing")
+    g.add_argument("--dismiss", metavar="ID", help="don't report this procedure again")
+    g.add_argument("--restore", metavar="ID", help="undo --dismiss")
+    s.set_defaults(fn=cmd_gaps)
 
     args = p.parse_args(argv)
     try:

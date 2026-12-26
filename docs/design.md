@@ -22,7 +22,10 @@ Working notes for v0.1–v0.4. Short on purpose; details are decided when the co
   index.json          # one entry per skill: id, name, description, source, path, commit, token estimates
   quarantine/<id>/    # skill/ (the copy), meta.json (hashes, verdict), audit.txt; never inside an agent's skills dir
   lock.json           # every install: source, commit, sha256 per file, mode, expiry, agents, audit verdict
-  ledger.md           # ratings and notes per skill (v0.4)
+  ratings.jsonl       # how each skill worked for you
+  decisions.jsonl     # what you approved, and when
+  gaps.json           # procedures you dismissed (step names only)
+  drafts/<name>/      # skeletons written by `airlock gaps --draft`
 ```
 
 ## Index and search
@@ -56,7 +59,7 @@ Severity is adjusted by context, because most real skills *document* risky thing
 - Frontmatter `name` must be a valid skill name. Otherwise it is a finding, `find` shows a safe slug
   instead, and `dock` refuses it. `find` withholds descriptions that match instruction rules.
 
-The auditor skips its own two code files when they are byte-identical to the running copy, so its
+The auditor skips its own files (its code and `SKILL.md`) when they are byte-identical to the running copy, so its
 rule tables don't flag themselves. A different file can't borrow that exemption.
 
 **Calibration.** Changes to rules are checked against the full public catalogs and the malicious
@@ -189,6 +192,23 @@ v0.4; their paths are checked against each agent's own docs before being added.
 (what agents load every session) and over the body (what loads on use). It reports unused skills
 from local Claude Code transcripts: `Skill` tool calls and `/slash` invocations, read in place,
 only files modified within the window, nothing copied or stored.
+
+## Gaps
+
+`airlock gaps` finds procedures that come back without a skill. Decisions behind it:
+
+- **Steps, not words.** A prototype that compared the user's messages found nothing: the prompt that
+  starts a procedure is often just "ok". The programs the agent ran in that turn do repeat, in any
+  language, and they carry no private text.
+- **Turns and days.** A turn runs from one human prompt to the next; background notifications don't start
+  one. A procedure counts once per day, so an afternoon of retries is not a habit.
+- **Mining.** The steps shared by two turns on different days are a candidate; its support is every turn
+  that contains all of them. Everyday commands (`ls`, `git status`) are dropped, and steps that only look
+  (`curl`, `docker ps`) never make a procedure alone. Candidates that mostly repeat a better one are left out.
+- **Covered** means a skill was used in at least half of those turns. A skill whose text names the steps is
+  only a hint, so it is shown, not used to hide the procedure.
+- **On request only.** No hook and no reminder: the agent runs it when the user asks.
+- **The draft is a skeleton.** Airlock doesn't write instructions or copy commands (they can hold secrets).
 
 ## Project Brain integration (optional, v0.4)
 

@@ -62,7 +62,7 @@ Ordered by what makes the tool useful soonest. Versions are targets, not promise
 - [x] Local ratings ledger: "worked 24×, failed 2×" per skill and task type, no central server
       (`airlock rate`, `airlock ratings`); `find` shows it and ranks by it a little; a skill that
       asks to be rated is flagged. Project Brain can keep `ratings --json` in a project's memory
-- [ ] Gap detection: a task you repeat that no skill covers, with an offer to draft one
+- [x] Gap detection: a procedure you repeat that no skill covers, with an offer to draft one (`airlock gaps`)
 - [ ] Fork & adapt: a local copy tuned to you, tracking upstream so updates still show a diff
 - [ ] More agents: Gemini CLI, Cursor, Copilot, OpenCode, …, after checking each one's docs
 - [ ] `fork` mode for agents that can run a skill in a sub-agent

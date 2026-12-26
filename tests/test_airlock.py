@@ -180,7 +180,8 @@ class AuditRules(unittest.TestCase):
     def test_auditor_does_not_flag_itself(self):
         r = _audit.audit(SKILL)
         self.assertEqual(r["counts"]["high"], 0, r["findings"])
-        self.assertEqual({f["file"] for f in r["findings"] if f["rule"] == "self"}, {"_audit.py", "airlock", "_sandbox.py", "SKILL.md"})
+        self.assertEqual({f["file"] for f in r["findings"] if f["rule"] == "self"}, {"_audit.py", "airlock", "_sandbox.py", "_gaps.py",
+                                                                                       "SKILL.md"})
 
     def test_auditor_does_not_flag_itself_inside_its_plugin(self):
         """The plugin's SessionStart hook runs airlock itself: a byte-identical copy is skill-airlock's own file,

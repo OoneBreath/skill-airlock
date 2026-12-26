@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **`airlock gaps`: what you repeat without a skill.** Compares the turns in your local Claude Code
+  transcripts and lists sets of steps that came back together on three or more days, without a skill.
+  It shows program, script and folder names only, never your messages or a command's arguments. `--draft ID name`
+  writes a skeleton `SKILL.md` to fill in (nothing is installed), `--dismiss ID` hides a procedure.
+
 ## 0.6.0: `airlock run` on macOS too
 
 Released 23 December 2026. What changed:
