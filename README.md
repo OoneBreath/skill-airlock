@@ -374,6 +374,30 @@ $ airlock find pdf tables
 - `airlock log [skill] [--action dock]` reads back the decision log: every accept, revoke, dock, update,
   vent, run, trust and block, with the commit, verdict, mode, expiry and whether it was forced.
 
+### What you repeat without a skill
+
+`airlock gaps` looks the other way: which procedures keep coming back that no skill covers?
+
+```
+$ airlock gaps
+5f58c52f  7 days, 12× · last 2026-12-23 · in skill-airlock
+    git checkout → gh pr checks → gh pr merge → git tag → gh release create
+    often also: git pull, gh pr create, gh run list
+```
+
+- It compares the turns in your local Claude Code transcripts (last 90 days) and reports sets of at
+  least three steps that came back together on three or more different days. At least two of them must
+  do something, not just look.
+- A step is a program name and its subcommand, or the name of a script. Your messages and the commands'
+  arguments are never shown, and nothing from the transcripts is stored. The names of the project
+  folders are shown.
+- A procedure you already do with a skill is left out. If an installed skill names most of the steps,
+  the report says so.
+- `--draft ID name` writes a skeleton `SKILL.md` with the steps and TODOs to `~/.skill-airlock/drafts/`.
+  You and the agent fill it in; it goes through `inspect` and `dock` like any other skill.
+  `--dismiss ID` stops reporting a procedure; `--restore ID` undoes that.
+- It sees shell commands in Claude Code only: work done with other tools or agents is not counted.
+
 ## Works across agents
 
 `SKILL.md` is a shared format. `dock` installs into one or more agents at once:
@@ -451,6 +475,7 @@ into `~/.claude/settings.json`, keeping everything else, and backs it up first. 
 | `airlock budget [--days 30]` | context cost, use counts, unused skills, overlaps |
 | `airlock rate <skill> worked\|failed --task "…" [--by user]` | record how a skill worked; `find` shows it |
 | `airlock ratings [skill] [--json] [--forget skill]` | your ratings ledger |
+| `airlock gaps [--days 90] [--min-days 3] [--all] [--json]` | procedures you repeat without a skill; `--draft ID name`, `--dismiss ID`, `--restore ID` |
 | `airlock log [skill] [--action A] [--json]` | read the decision log, newest first |
 
 ## Privacy
@@ -458,7 +483,8 @@ into `~/.claude/settings.json`, keeping everything else, and backs it up first. 
 - No telemetry, no accounts, no server.
 - The only network traffic is `airlock sync` fetching the sources you listed.
 - Search runs locally and the query is never written to disk. A test checks this.
-- Transcripts are read locally for `budget` and never copied or stored.
+- Transcripts are read locally for `budget` and `gaps` and never copied or stored. `gaps` prints program
+  and folder names from them, and keeps only the step names of a procedure you draft or dismiss.
 - Ratings and the decision log stay in `~/.skill-airlock/`; neither leaves the machine.
 
 ## Pairs with Project Brain
